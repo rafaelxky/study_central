@@ -60,7 +60,7 @@ The Worker serves the frontend and handles same-origin `/api` requests using D1.
 
 1. The `study-central` D1 database is configured in `wrangler.toml` with database ID `41665065-15cb-46a3-a96b-c290c04b96d1`. If recreating the database, create it with `npm run d1:create` and replace the ID in `wrangler.toml` with the new one.
 2. In the Worker's **Settings → Variables and Secrets**, add `JWT_ENCRYPTION_KEY` as a secret if you want to enable encrypted university-token storage. Use a randomly generated 32-byte (64-character hex) key and keep it stable; changing or losing it makes saved tokens unreadable.
-3. In the Cloudflare Workers Builds settings, set the build command to `npm run build` and the deploy command to `npm run deploy:worker`. The deploy script applies D1 migrations and then deploys the Worker. Cloudflare must have permission to deploy the Worker and apply D1 migrations.
+3. In the Cloudflare Workers Builds settings, set the build command to `npm run build` and the deploy command to `npm run deploy:worker`. Pending D1 migrations are applied before the Worker is deployed. This also happens with the default `npx wrangler deploy` command when Cloudflare builds `main`; if a migration fails, the new version is not deployed. Cloudflare must have permission to deploy the Worker and apply D1 migrations.
 
 The Worker uses PBKDF2-SHA256 with 50,000 iterations to target Cloudflare Workers Free's 10 ms CPU budget. This is a security compromise versus the stronger password-hashing settings recommended for production. See [Cloudflare Workers limits](https://developers.cloudflare.com/workers/platform/limits/#cpu-time). Upgrade to Workers Paid and use a stronger password hash before relying on this for sensitive or production accounts.
 
