@@ -2,6 +2,7 @@ const SESSION_SECONDS = 60 * 60 * 24 * 7;
 const MAX_BODY_BYTES = 256 * 1024;
 const MAX_UNIVERSITY_TOKEN_BYTES = 16 * 1024;
 const PASSWORD_ITERATIONS = 50_000;
+const MAX_GOAL_MINUTES = { total: 6_000_000, daily: 1_440, weekly: 10_080, monthly: 44_640 };
 const MAX_TIMESTAMP = 253_402_300_799; // 9999-12-31T23:59:59Z
 const CALENDAR_COLORS = new Set([
   "#bda7f5",
@@ -401,17 +402,21 @@ async function listCourses(request, db) {
 async function saveCourse(request, db, id = null) {
   const user = await requireUser(request, db);
   const course = validateCourse(await readJson(request));
-  const courseId = id ?? randomToken();
   if (id) {
     try {
-      const result = await db.prepare(
-        "UPDATE courses SET name = ?, color = ? WHERE id = ? AND user_id = ?",
-      ).bind(course.name, course.color, id, user.id).run();
+      const [result] = await db.batch([
+        db.prepare("UPDATE courses SET name = ?, color = ? WHERE id = ? AND user_id = ?")
+          .bind(course.name, course.color, id, user.id),
+        db.prepare("UPDATE time_topics SET name = ? WHERE course_id = ? AND user_id = ?")
+          .bind(course.name, id, user.id),
+      ]);
       if (result.meta.changes === 0) fail(404, "Course not found.");
     } catch (error) {
-      if (error instanceof ApiError) throw error;
       if (uniqueConstraint(error, "courses.user_id, courses.name")) {
         fail(409, "A course with that name already exists.");
+      }
+      if (uniqueConstraint(error, "time_topics.user_id, time_topics.name")) {
+        fail(409, "A topic with that name already exists.");
       }
       throw error;
     }
@@ -420,13 +425,25 @@ async function saveCourse(request, db, id = null) {
     ).bind(id, user.id).first();
     return jsonResponse({ course: { id, ...course, created_at: saved.created_at } });
   }
+  const courseId = randomToken();
   const createdAt = timestamp();
   try {
-    await db.prepare(
-      "INSERT INTO courses (id, user_id, name, color, created_at) VALUES (?, ?, ?, ?, ?)",
-    ).bind(courseId, user.id, course.name, course.color, createdAt).run();
+    // Every course is also a topic; one that already has its name is reused.
+    await db.batch([
+      db.prepare("INSERT INTO courses (id, user_id, name, color, created_at) VALUES (?, ?, ?, ?, ?)")
+        .bind(courseId, user.id, course.name, course.color, createdAt),
+      db.prepare("UPDATE time_topics SET course_id = ?, name = ? WHERE user_id = ? AND name = ? AND course_id IS NULL")
+        .bind(courseId, course.name, user.id, course.name),
+      db.prepare(
+        `INSERT INTO time_topics (id, user_id, name, course_id) SELECT ?, ?, ?, ?
+         WHERE NOT EXISTS (SELECT 1 FROM time_topics WHERE course_id = ?)`,
+      ).bind(randomToken(), user.id, course.name, courseId, courseId),
+    ]);
   } catch (error) {
-    if (uniqueConstraint(error, "courses.user_id, courses.name")) {
+    if (
+      uniqueConstraint(error, "courses.user_id, courses.name")
+      || uniqueConstraint(error, "time_topics.user_id, time_topics.name")
+    ) {
       fail(409, "A course with that name already exists.");
     }
     throw error;
@@ -436,7 +453,7 @@ async function saveCourse(request, db, id = null) {
 
 async function deleteCourse(request, db, id) {
   const user = await requireUser(request, db);
-  const statements = ["shortcuts", "notes", "calendar_events"].map((table) =>
+  const statements = ["shortcuts", "notes", "calendar_events", "grades", "time_topics"].map((table) =>
     db.prepare(`UPDATE ${table} SET course_id = NULL WHERE course_id = ? AND user_id = ?`)
       .bind(id, user.id));
   statements.push(
@@ -617,29 +634,46 @@ function validateTimeEntry(body) {
 async function listTimeTopics(request, db) {
   const user = await requireUser(request, db);
   const result = await db.prepare(
-    "SELECT id, name FROM time_topics WHERE user_id = ? ORDER BY name, id",
+    "SELECT id, name, course_id FROM time_topics WHERE user_id = ? ORDER BY name, id",
   ).bind(user.id).all();
   return jsonResponse({ topics: result.results });
 }
 
-async function createTimeTopic(request, db) {
+async function requireEditableTopic(db, userId, id) {
+  const topic = await db.prepare("SELECT course_id FROM time_topics WHERE id = ? AND user_id = ?")
+    .bind(id, userId).first();
+  if (!topic) fail(404, "Topic not found.");
+  if (topic.course_id !== null) fail(409, "This topic belongs to a course.");
+}
+
+async function deleteTimeTopic(request, db, id) {
+  const user = await requireUser(request, db);
+  await requireEditableTopic(db, user.id, id);
+  return deleteOwned(request, db, "time_topics", id, "Topic");
+}
+
+async function saveTimeTopic(request, db, id = null) {
   const user = await requireUser(request, db);
   const body = await readJson(request);
   const name = typeof body.name === "string" ? body.name.trim() : "";
   if (!name || characterCount(name) > 64 || /\p{Cc}/u.test(name)) {
     fail(400, "Topic name must be between 1 and 64 characters.");
   }
-  const topic = { id: randomToken(), name };
+  if (id) await requireEditableTopic(db, user.id, id);
+  const topic = { id: id ?? randomToken(), name, course_id: null };
   try {
-    await db.prepare("INSERT INTO time_topics (id, user_id, name) VALUES (?, ?, ?)")
-      .bind(topic.id, user.id, name).run();
+    const result = await (id
+      ? db.prepare("UPDATE time_topics SET name = ? WHERE id = ? AND user_id = ?").bind(name, id, user.id)
+      : db.prepare("INSERT INTO time_topics (id, user_id, name) VALUES (?, ?, ?)").bind(topic.id, user.id, name)
+    ).run();
+    if (id && result.meta.changes === 0) fail(404, "Topic not found.");
   } catch (error) {
     if (uniqueConstraint(error, "time_topics.user_id, time_topics.name")) {
       fail(409, "A topic with that name already exists.");
     }
     throw error;
   }
-  return jsonResponse({ topic }, 201);
+  return jsonResponse({ topic }, id ? 200 : 201);
 }
 
 async function validateTopicOwnership(db, userId, topicId) {
@@ -648,6 +682,71 @@ async function validateTopicOwnership(db, userId, topicId) {
   const topic = await db.prepare("SELECT id FROM time_topics WHERE id = ? AND user_id = ?")
     .bind(topicId, userId).first();
   if (!topic) fail(400, "Topic not found.");
+}
+
+function validateTimeGoal(body) {
+  const maximum = typeof body.period === "string" && Object.hasOwn(MAX_GOAL_MINUTES, body.period)
+    ? MAX_GOAL_MINUTES[body.period]
+    : fail(400, "Choose a supported goal period.");
+  if (!Number.isInteger(body.minutes) || body.minutes < 1) fail(400, "Enter a goal above zero.");
+  if (body.minutes > maximum) fail(400, "The goal is longer than its period.");
+  if (!isCalendarDate(body.from_date)) fail(400, "Goal start date is invalid.");
+  return {
+    from_date: body.from_date,
+    topic_id: body.topic_id ?? null,
+    period: body.period,
+    minutes: body.minutes,
+  };
+}
+
+async function goalVersions(db, userId, goalId) {
+  const result = await db.prepare(
+    `SELECT from_date, topic_id, period, minutes FROM time_goals
+     WHERE goal_id = ? AND user_id = ? ORDER BY from_date`,
+  ).bind(goalId, userId).all();
+  return result.results;
+}
+
+async function listTimeGoals(request, db) {
+  const user = await requireUser(request, db);
+  const result = await db.prepare(
+    `SELECT goal_id, from_date, topic_id, period, minutes FROM time_goals
+     WHERE user_id = ? ORDER BY goal_id, from_date`,
+  ).bind(user.id).all();
+  const goals = [];
+  for (const { goal_id: id, ...version } of result.results) {
+    if (goals.at(-1)?.id !== id) goals.push({ id, versions: [] });
+    goals.at(-1).versions.push(version);
+  }
+  return jsonResponse({ goals });
+}
+
+async function saveTimeGoal(request, db, id = null) {
+  const user = await requireUser(request, db);
+  const goal = validateTimeGoal(await readJson(request));
+  await validateTopicOwnership(db, user.id, goal.topic_id);
+  if (id && (await goalVersions(db, user.id, id)).length === 0) fail(404, "Goal not found.");
+  const goalId = id ?? randomToken();
+  // A new version replaces any version that starts on or after it.
+  await db.batch([
+    db.prepare("DELETE FROM time_goals WHERE goal_id = ? AND user_id = ? AND from_date >= ?")
+      .bind(goalId, user.id, goal.from_date),
+    db.prepare(
+      "INSERT INTO time_goals (goal_id, from_date, user_id, topic_id, period, minutes) VALUES (?, ?, ?, ?, ?, ?)",
+    ).bind(goalId, goal.from_date, user.id, goal.topic_id, goal.period, goal.minutes),
+  ]);
+  return jsonResponse(
+    { goal: { id: goalId, versions: await goalVersions(db, user.id, goalId) } },
+    id ? 200 : 201,
+  );
+}
+
+async function deleteTimeGoal(request, db, id) {
+  const user = await requireUser(request, db);
+  const result = await db.prepare("DELETE FROM time_goals WHERE goal_id = ? AND user_id = ?")
+    .bind(id, user.id).run();
+  if (result.meta.changes === 0) fail(404, "Goal not found.");
+  return noContentResponse();
 }
 
 async function listTimeEntries(request, db) {
@@ -675,6 +774,49 @@ async function saveTimeEntry(request, db, id = null) {
     ).bind(entryId, user.id, entry.started_at, entry.ended_at, entry.topic_id).run();
   }
   return jsonResponse({ entry: { id: entryId, ...entry } }, id ? 200 : 201);
+}
+
+function validateGrade(body) {
+  const name = typeof body.name === "string" ? body.name.trim() : "";
+  if (characterCount(name) > 120 || /\p{Cc}/u.test(name)) {
+    fail(400, "Grade name must be 120 characters or fewer.");
+  }
+  // Hundredths of a point out of 20.
+  const grade = body.grade ?? null;
+  if (grade !== null && (!Number.isInteger(grade) || grade < 0 || grade > 2_000)) {
+    fail(400, "Grade must be between 0 and 20.");
+  }
+  const gradeDate = body.grade_date ?? null;
+  if (gradeDate !== null && !isCalendarDate(gradeDate)) fail(400, "Enter a valid grade date.");
+  return { course_id: body.course_id ?? null, name, grade, grade_date: gradeDate };
+}
+
+async function listGrades(request, db) {
+  const user = await requireUser(request, db);
+  const result = await db.prepare(
+    `SELECT id, course_id, name, grade, grade_date FROM grades
+     WHERE user_id = ? ORDER BY grade_date IS NULL, grade_date, id`,
+  ).bind(user.id).all();
+  return jsonResponse({ grades: result.results });
+}
+
+async function saveGrade(request, db, id = null) {
+  const user = await requireUser(request, db);
+  const grade = validateGrade(await readJson(request));
+  await validateCourseOwnership(db, user.id, grade.course_id);
+  const gradeId = id ?? randomToken();
+  const values = [grade.course_id, grade.name, grade.grade, grade.grade_date];
+  if (id) {
+    const result = await db.prepare(
+      "UPDATE grades SET course_id = ?, name = ?, grade = ?, grade_date = ? WHERE id = ? AND user_id = ?",
+    ).bind(...values, id, user.id).run();
+    if (result.meta.changes === 0) fail(404, "Grade not found.");
+  } else {
+    await db.prepare(
+      "INSERT INTO grades (course_id, name, grade, grade_date, id, user_id) VALUES (?, ?, ?, ?, ?, ?)",
+    ).bind(...values, gradeId, user.id).run();
+  }
+  return jsonResponse({ grade: { id: gradeId, ...grade } }, id ? 200 : 201);
 }
 
 function isCalendarDate(value) {
@@ -944,11 +1086,24 @@ async function routeApi(request, env) {
     } else if (parts.length === 3 && parts[1] === "tasks") {
       if (method === "PATCH") response = await updateTask(request, db, parts[2]);
       if (method === "DELETE") response = await deleteOwned(request, db, "tasks", parts[2], "Task");
+    } else if (parts.length === 2 && parts[1] === "grades") {
+      if (method === "GET") response = await listGrades(request, db);
+      if (method === "POST") response = await saveGrade(request, db);
+    } else if (parts.length === 3 && parts[1] === "grades") {
+      if (method === "PUT") response = await saveGrade(request, db, parts[2]);
+      if (method === "DELETE") response = await deleteOwned(request, db, "grades", parts[2], "Grade");
     } else if (parts.length === 2 && parts[1] === "time-topics") {
       if (method === "GET") response = await listTimeTopics(request, db);
-      if (method === "POST") response = await createTimeTopic(request, db);
-    } else if (parts.length === 3 && parts[1] === "time-topics" && method === "DELETE") {
-      response = await deleteOwned(request, db, "time_topics", parts[2], "Topic");
+      if (method === "POST") response = await saveTimeTopic(request, db);
+    } else if (parts.length === 3 && parts[1] === "time-topics") {
+      if (method === "PUT") response = await saveTimeTopic(request, db, parts[2]);
+      if (method === "DELETE") response = await deleteTimeTopic(request, db, parts[2]);
+    } else if (parts.length === 2 && parts[1] === "time-goals") {
+      if (method === "GET") response = await listTimeGoals(request, db);
+      if (method === "POST") response = await saveTimeGoal(request, db);
+    } else if (parts.length === 3 && parts[1] === "time-goals") {
+      if (method === "PUT") response = await saveTimeGoal(request, db, parts[2]);
+      if (method === "DELETE") response = await deleteTimeGoal(request, db, parts[2]);
     } else if (parts.length === 2 && parts[1] === "time-entries") {
       if (method === "GET") response = await listTimeEntries(request, db);
       if (method === "POST") response = await saveTimeEntry(request, db);

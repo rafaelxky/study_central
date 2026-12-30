@@ -229,14 +229,15 @@ struct TimeEntry {
 }
 
 #[derive(Deserialize)]
-struct CreateTimeTopicRequest {
+struct SaveTimeTopicRequest {
     name: String,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, sqlx::FromRow)]
 struct TimeTopic {
     id: String,
     name: String,
+    course_id: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -249,6 +250,38 @@ struct TimeTopicResponse {
     topic: TimeTopic,
 }
 
+#[derive(Deserialize)]
+struct SaveTimeGoalRequest {
+    from_date: String,
+    topic_id: Option<String>,
+    period: String,
+    minutes: i64,
+}
+
+#[derive(Serialize)]
+struct TimeGoalVersion {
+    from_date: String,
+    topic_id: Option<String>,
+    period: String,
+    minutes: i64,
+}
+
+#[derive(Serialize)]
+struct TimeGoal {
+    id: String,
+    versions: Vec<TimeGoalVersion>,
+}
+
+#[derive(Serialize)]
+struct TimeGoalsResponse {
+    goals: Vec<TimeGoal>,
+}
+
+#[derive(Serialize)]
+struct TimeGoalResponse {
+    goal: TimeGoal,
+}
+
 #[derive(Serialize)]
 struct TimeEntriesResponse {
     entries: Vec<TimeEntry>,
@@ -257,6 +290,34 @@ struct TimeEntriesResponse {
 #[derive(Serialize)]
 struct TimeEntryResponse {
     entry: TimeEntry,
+}
+
+// grade is hundredths of a point out of 20, None until known.
+#[derive(Deserialize)]
+struct SaveGradeRequest {
+    course_id: Option<String>,
+    name: String,
+    grade: Option<i64>,
+    grade_date: Option<String>,
+}
+
+#[derive(Serialize, sqlx::FromRow)]
+struct Grade {
+    id: String,
+    course_id: Option<String>,
+    name: String,
+    grade: Option<i64>,
+    grade_date: Option<String>,
+}
+
+#[derive(Serialize)]
+struct GradesResponse {
+    grades: Vec<Grade>,
+}
+
+#[derive(Serialize)]
+struct GradeResponse {
+    grade: Grade,
 }
 
 #[derive(Deserialize)]
@@ -406,6 +467,40 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     )
     .execute(&pool)
     .await?;
+    // Each row is one version of a goal, valid from from_date until the next version,
+    // so changing a goal does not rewrite the results of past periods.
+    sqlx::query(
+        "CREATE TABLE IF NOT EXISTS time_goals (
+            goal_id TEXT NOT NULL,
+            from_date TEXT NOT NULL,
+            user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            topic_id TEXT REFERENCES time_topics(id) ON DELETE CASCADE,
+            period TEXT NOT NULL,
+            minutes INTEGER NOT NULL,
+            PRIMARY KEY (goal_id, from_date)
+        )",
+    )
+    .execute(&pool)
+    .await?;
+    link_course_topics(&pool).await?;
+    sqlx::query(
+        "CREATE TABLE IF NOT EXISTS grades (
+            id TEXT PRIMARY KEY NOT NULL,
+            user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            course_id TEXT REFERENCES courses(id) ON DELETE SET NULL,
+            name TEXT NOT NULL,
+            grade INTEGER,
+            grade_date TEXT
+        )",
+    )
+    .execute(&pool)
+    .await?;
+    sqlx::query("CREATE INDEX IF NOT EXISTS grades_user ON grades(user_id, grade_date)")
+        .execute(&pool)
+        .await?;
+    sqlx::query("CREATE INDEX IF NOT EXISTS time_goals_user ON time_goals(user_id)")
+        .execute(&pool)
+        .await?;
     sqlx::query(
         "CREATE TABLE IF NOT EXISTS time_entries (
             id TEXT PRIMARY KEY NOT NULL,
@@ -558,7 +653,20 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         )
         .route(
             "/api/time-topics/{id}",
-            axum::routing::delete(delete_time_topic),
+            axum::routing::put(update_time_topic).delete(delete_time_topic),
+        )
+        .route("/api/grades", get(list_grades).post(create_grade))
+        .route(
+            "/api/grades/{id}",
+            axum::routing::put(update_grade).delete(delete_grade),
+        )
+        .route(
+            "/api/time-goals",
+            get(list_time_goals).post(create_time_goal),
+        )
+        .route(
+            "/api/time-goals/{id}",
+            axum::routing::put(update_time_goal).delete(delete_time_goal),
         )
         .route(
             "/api/time-entries",
@@ -617,6 +725,28 @@ async fn ensure_reference_column(
     Ok(())
 }
 
+/// Every course is also a topic; one that already has the course's name is reused.
+async fn link_course_topics(pool: &SqlitePool) -> Result<(), sqlx::Error> {
+    ensure_reference_column(pool, "time_topics", "course_id", "courses").await?;
+    sqlx::query(
+        "UPDATE time_topics SET course_id = (
+            SELECT id FROM courses
+            WHERE courses.user_id = time_topics.user_id AND time_topics.name = courses.name
+            ORDER BY created_at, id LIMIT 1
+        ) WHERE course_id IS NULL",
+    )
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        "INSERT OR IGNORE INTO time_topics (id, user_id, name, course_id)
+         SELECT lower(hex(randomblob(32))), user_id, name, id FROM courses
+         WHERE id NOT IN (SELECT course_id FROM time_topics WHERE course_id IS NOT NULL)",
+    )
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
 async fn list_courses(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -646,6 +776,15 @@ async fn list_courses(
     Ok(response)
 }
 
+fn conflict_or_internal(error: sqlx::Error, message: &'static str) -> ApiError {
+    match &error {
+        sqlx::Error::Database(database) if database.is_unique_violation() => {
+            ApiError::new(StatusCode::CONFLICT, message)
+        }
+        _ => ApiError::internal(error),
+    }
+}
+
 async fn create_course(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -661,28 +800,43 @@ async fn create_course(
     let (name, color) = validate_course_fields(&request.name, &request.color)?;
     let id = random_token();
     let created_at = now()?;
-    let result = sqlx::query(
+    let duplicate = "A course with that name already exists.";
+    let mut transaction = state.pool.begin().await.map_err(ApiError::internal)?;
+    sqlx::query(
         "INSERT INTO courses (id, user_id, name, color, created_at)
          VALUES (?, ?, ?, ?, ?)",
     )
     .bind(&id)
-    .bind(user_id)
+    .bind(&user_id)
     .bind(name)
     .bind(color)
     .bind(created_at)
-    .execute(&state.pool)
-    .await;
-    if let Err(error) = result {
-        if let sqlx::Error::Database(database_error) = &error {
-            if database_error.is_unique_violation() {
-                return Err(ApiError::new(
-                    StatusCode::CONFLICT,
-                    "A course with that name already exists.",
-                ));
-            }
-        }
-        return Err(ApiError::internal(error));
+    .execute(&mut *transaction)
+    .await
+    .map_err(|error| conflict_or_internal(error, duplicate))?;
+    // Every course is also a topic; one that already has its name is reused.
+    let reused = sqlx::query(
+        "UPDATE time_topics SET course_id = ?, name = ?
+         WHERE user_id = ? AND name = ? AND course_id IS NULL",
+    )
+    .bind(&id)
+    .bind(name)
+    .bind(&user_id)
+    .bind(name)
+    .execute(&mut *transaction)
+    .await
+    .map_err(ApiError::internal)?;
+    if reused.rows_affected() == 0 {
+        sqlx::query("INSERT INTO time_topics (id, user_id, name, course_id) VALUES (?, ?, ?, ?)")
+            .bind(random_token())
+            .bind(&user_id)
+            .bind(name)
+            .bind(&id)
+            .execute(&mut *transaction)
+            .await
+            .map_err(|error| conflict_or_internal(error, duplicate))?;
     }
+    transaction.commit().await.map_err(ApiError::internal)?;
     let mut response = (
         StatusCode::CREATED,
         Json(CourseResponse {
@@ -715,31 +869,26 @@ async fn update_course(
         )
     })?;
     let (name, color) = validate_course_fields(&request.name, &request.color)?;
-    let result =
-        match sqlx::query("UPDATE courses SET name = ?, color = ? WHERE id = ? AND user_id = ?")
-            .bind(name)
-            .bind(color)
-            .bind(&id)
-            .bind(&user_id)
-            .execute(&state.pool)
-            .await
-        {
-            Ok(result) => result,
-            Err(error) => {
-                if let sqlx::Error::Database(database_error) = &error {
-                    if database_error.is_unique_violation() {
-                        return Err(ApiError::new(
-                            StatusCode::CONFLICT,
-                            "A course with that name already exists.",
-                        ));
-                    }
-                }
-                return Err(ApiError::internal(error));
-            }
-        };
+    let mut transaction = state.pool.begin().await.map_err(ApiError::internal)?;
+    let result = sqlx::query("UPDATE courses SET name = ?, color = ? WHERE id = ? AND user_id = ?")
+        .bind(name)
+        .bind(color)
+        .bind(&id)
+        .bind(&user_id)
+        .execute(&mut *transaction)
+        .await
+        .map_err(|error| conflict_or_internal(error, "A course with that name already exists."))?;
     if result.rows_affected() == 0 {
         return Err(ApiError::new(StatusCode::NOT_FOUND, "Course not found."));
     }
+    sqlx::query("UPDATE time_topics SET name = ? WHERE course_id = ? AND user_id = ?")
+        .bind(name)
+        .bind(&id)
+        .bind(&user_id)
+        .execute(&mut *transaction)
+        .await
+        .map_err(|error| conflict_or_internal(error, "A topic with that name already exists."))?;
+    transaction.commit().await.map_err(ApiError::internal)?;
     let created_at: i64 =
         sqlx::query_scalar("SELECT created_at FROM courses WHERE id = ? AND user_id = ?")
             .bind(&id)
@@ -1497,16 +1646,13 @@ async fn list_time_topics(
     headers: HeaderMap,
 ) -> Result<Response, ApiError> {
     let user_id = authenticated_user_id(&state, &headers).await?;
-    let topics = sqlx::query_as::<_, (String, String)>(
-        "SELECT id, name FROM time_topics WHERE user_id = ? ORDER BY name, id",
+    let topics = sqlx::query_as::<_, TimeTopic>(
+        "SELECT id, name, course_id FROM time_topics WHERE user_id = ? ORDER BY name, id",
     )
     .bind(user_id)
     .fetch_all(&state.pool)
     .await
-    .map_err(ApiError::internal)?
-    .into_iter()
-    .map(|(id, name)| TimeTopic { id, name })
-    .collect();
+    .map_err(ApiError::internal)?;
     let mut response = Json(TimeTopicsResponse { topics }).into_response();
     response
         .headers_mut()
@@ -1517,7 +1663,7 @@ async fn list_time_topics(
 async fn create_time_topic(
     State(state): State<AppState>,
     headers: HeaderMap,
-    request: Result<Json<CreateTimeTopicRequest>, JsonRejection>,
+    request: Result<Json<SaveTimeTopicRequest>, JsonRejection>,
 ) -> Result<Response, ApiError> {
     let user_id = authenticated_user_id(&state, &headers).await?;
     let Json(request) = request.map_err(|_| {
@@ -1529,6 +1675,7 @@ async fn create_time_topic(
     let topic = TimeTopic {
         id: random_token(),
         name: validate_topic_name(&request.name)?.to_owned(),
+        course_id: None,
     };
     let result = sqlx::query("INSERT INTO time_topics (id, user_id, name) VALUES (?, ?, ?)")
         .bind(&topic.id)
@@ -1554,12 +1701,58 @@ async fn create_time_topic(
     Ok(response)
 }
 
+async fn update_time_topic(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    request: Result<Json<SaveTimeTopicRequest>, JsonRejection>,
+) -> Result<Response, ApiError> {
+    let user_id = authenticated_user_id(&state, &headers).await?;
+    let Json(request) = request.map_err(|_| {
+        ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "Request body must contain valid JSON.",
+        )
+    })?;
+    let topic = TimeTopic {
+        id,
+        name: validate_topic_name(&request.name)?.to_owned(),
+        course_id: None,
+    };
+    require_editable_topic(&state.pool, &user_id, &topic.id).await?;
+    let result = sqlx::query("UPDATE time_topics SET name = ? WHERE id = ? AND user_id = ?")
+        .bind(&topic.name)
+        .bind(&topic.id)
+        .bind(user_id)
+        .execute(&state.pool)
+        .await;
+    let result = match result {
+        Ok(result) => result,
+        Err(sqlx::Error::Database(error)) if error.is_unique_violation() => {
+            return Err(ApiError::new(
+                StatusCode::CONFLICT,
+                "A topic with that name already exists.",
+            ));
+        }
+        Err(error) => return Err(ApiError::internal(error)),
+    };
+    if result.rows_affected() == 0 {
+        return Err(ApiError::new(StatusCode::NOT_FOUND, "Topic not found."));
+    }
+    let mut response = Json(TimeTopicResponse { topic }).into_response();
+    response
+        .headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    Ok(response)
+}
+
 async fn delete_time_topic(
     State(state): State<AppState>,
     headers: HeaderMap,
     Path(id): Path<String>,
 ) -> Result<Response, ApiError> {
     let user_id = authenticated_user_id(&state, &headers).await?;
+    require_editable_topic(&state.pool, &user_id, &id).await?;
     let result = sqlx::query("DELETE FROM time_topics WHERE id = ? AND user_id = ?")
         .bind(id)
         .bind(user_id)
@@ -1570,6 +1763,28 @@ async fn delete_time_topic(
         return Err(ApiError::new(StatusCode::NOT_FOUND, "Topic not found."));
     }
     Ok(StatusCode::NO_CONTENT.into_response())
+}
+
+async fn require_editable_topic(
+    pool: &SqlitePool,
+    user_id: &str,
+    id: &str,
+) -> Result<(), ApiError> {
+    let course_id: Option<Option<String>> =
+        sqlx::query_scalar("SELECT course_id FROM time_topics WHERE id = ? AND user_id = ?")
+            .bind(id)
+            .bind(user_id)
+            .fetch_optional(pool)
+            .await
+            .map_err(ApiError::internal)?;
+    match course_id {
+        None => Err(ApiError::new(StatusCode::NOT_FOUND, "Topic not found.")),
+        Some(Some(_)) => Err(ApiError::new(
+            StatusCode::CONFLICT,
+            "This topic belongs to a course.",
+        )),
+        Some(None) => Ok(()),
+    }
 }
 
 fn validate_topic_name(name: &str) -> Result<&str, ApiError> {
@@ -1602,6 +1817,308 @@ async fn validate_topic_ownership(
         return Err(ApiError::new(StatusCode::BAD_REQUEST, "Topic not found."));
     }
     Ok(())
+}
+
+type TimeGoalRow = (String, String, Option<String>, String, i64);
+
+async fn time_goals(
+    pool: &SqlitePool,
+    user_id: &str,
+    goal_id: Option<&str>,
+) -> Result<Vec<TimeGoal>, ApiError> {
+    let rows = sqlx::query_as::<_, TimeGoalRow>(
+        "SELECT goal_id, from_date, topic_id, period, minutes FROM time_goals
+         WHERE user_id = ?1 AND (?2 IS NULL OR goal_id = ?2) ORDER BY goal_id, from_date",
+    )
+    .bind(user_id)
+    .bind(goal_id)
+    .fetch_all(pool)
+    .await
+    .map_err(ApiError::internal)?;
+    let mut goals: Vec<TimeGoal> = Vec::new();
+    for (id, from_date, topic_id, period, minutes) in rows {
+        let version = TimeGoalVersion {
+            from_date,
+            topic_id,
+            period,
+            minutes,
+        };
+        match goals.last_mut() {
+            Some(goal) if goal.id == id => goal.versions.push(version),
+            _ => goals.push(TimeGoal {
+                id,
+                versions: vec![version],
+            }),
+        }
+    }
+    Ok(goals)
+}
+
+async fn list_time_goals(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
+    let user_id = authenticated_user_id(&state, &headers).await?;
+    let goals = time_goals(&state.pool, &user_id, None).await?;
+    let mut response = Json(TimeGoalsResponse { goals }).into_response();
+    response
+        .headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    Ok(response)
+}
+
+async fn create_time_goal(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    request: Result<Json<SaveTimeGoalRequest>, JsonRejection>,
+) -> Result<Response, ApiError> {
+    let user_id = authenticated_user_id(&state, &headers).await?;
+    let Json(request) = request.map_err(|_| {
+        ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "Request body must contain valid JSON.",
+        )
+    })?;
+    save_time_goal(&state, &user_id, None, request).await
+}
+
+async fn update_time_goal(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    request: Result<Json<SaveTimeGoalRequest>, JsonRejection>,
+) -> Result<Response, ApiError> {
+    let user_id = authenticated_user_id(&state, &headers).await?;
+    let Json(request) = request.map_err(|_| {
+        ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "Request body must contain valid JSON.",
+        )
+    })?;
+    save_time_goal(&state, &user_id, Some(id), request).await
+}
+
+async fn save_time_goal(
+    state: &AppState,
+    user_id: &str,
+    existing_id: Option<String>,
+    request: SaveTimeGoalRequest,
+) -> Result<Response, ApiError> {
+    validate_time_goal(&request)?;
+    validate_topic_ownership(&state.pool, user_id, request.topic_id.as_deref()).await?;
+    let (goal_id, status) = match existing_id {
+        Some(id) => {
+            if time_goals(&state.pool, user_id, Some(&id))
+                .await?
+                .is_empty()
+            {
+                return Err(ApiError::new(StatusCode::NOT_FOUND, "Goal not found."));
+            }
+            (id, StatusCode::OK)
+        }
+        None => (random_token(), StatusCode::CREATED),
+    };
+    // A new version replaces any version that starts on or after it.
+    let mut transaction = state.pool.begin().await.map_err(ApiError::internal)?;
+    sqlx::query("DELETE FROM time_goals WHERE goal_id = ? AND user_id = ? AND from_date >= ?")
+        .bind(&goal_id)
+        .bind(user_id)
+        .bind(&request.from_date)
+        .execute(&mut *transaction)
+        .await
+        .map_err(ApiError::internal)?;
+    sqlx::query(
+        "INSERT INTO time_goals (goal_id, from_date, user_id, topic_id, period, minutes)
+         VALUES (?, ?, ?, ?, ?, ?)",
+    )
+    .bind(&goal_id)
+    .bind(&request.from_date)
+    .bind(user_id)
+    .bind(&request.topic_id)
+    .bind(&request.period)
+    .bind(request.minutes)
+    .execute(&mut *transaction)
+    .await
+    .map_err(ApiError::internal)?;
+    transaction.commit().await.map_err(ApiError::internal)?;
+    let goal = time_goals(&state.pool, user_id, Some(&goal_id))
+        .await?
+        .pop()
+        .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "Goal not found."))?;
+    let mut response = (status, Json(TimeGoalResponse { goal })).into_response();
+    response
+        .headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    Ok(response)
+}
+
+async fn delete_time_goal(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Result<Response, ApiError> {
+    let user_id = authenticated_user_id(&state, &headers).await?;
+    let result = sqlx::query("DELETE FROM time_goals WHERE goal_id = ? AND user_id = ?")
+        .bind(id)
+        .bind(user_id)
+        .execute(&state.pool)
+        .await
+        .map_err(ApiError::internal)?;
+    if result.rows_affected() == 0 {
+        return Err(ApiError::new(StatusCode::NOT_FOUND, "Goal not found."));
+    }
+    Ok(StatusCode::NO_CONTENT.into_response())
+}
+
+fn validate_time_goal(goal: &SaveTimeGoalRequest) -> Result<(), ApiError> {
+    let error = |message| Err(ApiError::new(StatusCode::BAD_REQUEST, message));
+    let maximum = match goal.period.as_str() {
+        "total" => 6_000_000,
+        "daily" => 1_440,
+        "weekly" => 10_080,
+        "monthly" => 44_640,
+        _ => return error("Choose a supported goal period."),
+    };
+    if goal.minutes < 1 {
+        return error("Enter a goal above zero.");
+    }
+    if goal.minutes > maximum {
+        return error("The goal is longer than its period.");
+    }
+    if !valid_calendar_date(&goal.from_date) {
+        return error("Goal start date is invalid.");
+    }
+    Ok(())
+}
+
+async fn list_grades(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
+    let user_id = authenticated_user_id(&state, &headers).await?;
+    let grades = sqlx::query_as::<_, Grade>(
+        "SELECT id, course_id, name, grade, grade_date FROM grades
+         WHERE user_id = ? ORDER BY grade_date IS NULL, grade_date, id",
+    )
+    .bind(user_id)
+    .fetch_all(&state.pool)
+    .await
+    .map_err(ApiError::internal)?;
+    let mut response = Json(GradesResponse { grades }).into_response();
+    response
+        .headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    Ok(response)
+}
+
+async fn create_grade(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    request: Result<Json<SaveGradeRequest>, JsonRejection>,
+) -> Result<Response, ApiError> {
+    save_grade(state, headers, None, request).await
+}
+
+async fn update_grade(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    request: Result<Json<SaveGradeRequest>, JsonRejection>,
+) -> Result<Response, ApiError> {
+    save_grade(state, headers, Some(id), request).await
+}
+
+async fn save_grade(
+    state: AppState,
+    headers: HeaderMap,
+    existing_id: Option<String>,
+    request: Result<Json<SaveGradeRequest>, JsonRejection>,
+) -> Result<Response, ApiError> {
+    let user_id = authenticated_user_id(&state, &headers).await?;
+    let Json(request) = request.map_err(|_| {
+        ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "Request body must contain valid JSON.",
+        )
+    })?;
+    let name = validate_grade(&request)?.to_owned();
+    validate_course_ownership(&state.pool, &user_id, request.course_id.as_deref()).await?;
+    let (query, status) = if existing_id.is_some() {
+        (
+            "UPDATE grades SET course_id = ?, name = ?, grade = ?, grade_date = ?
+             WHERE id = ? AND user_id = ?",
+            StatusCode::OK,
+        )
+    } else {
+        (
+            "INSERT INTO grades (course_id, name, grade, grade_date, id, user_id)
+             VALUES (?, ?, ?, ?, ?, ?)",
+            StatusCode::CREATED,
+        )
+    };
+    let grade = Grade {
+        id: existing_id.unwrap_or_else(random_token),
+        course_id: request.course_id,
+        name,
+        grade: request.grade,
+        grade_date: request.grade_date,
+    };
+    let result = sqlx::query(query)
+        .bind(&grade.course_id)
+        .bind(&grade.name)
+        .bind(grade.grade)
+        .bind(&grade.grade_date)
+        .bind(&grade.id)
+        .bind(user_id)
+        .execute(&state.pool)
+        .await
+        .map_err(ApiError::internal)?;
+    if result.rows_affected() == 0 {
+        return Err(ApiError::new(StatusCode::NOT_FOUND, "Grade not found."));
+    }
+    let mut response = (status, Json(GradeResponse { grade })).into_response();
+    response
+        .headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    Ok(response)
+}
+
+async fn delete_grade(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Result<Response, ApiError> {
+    let user_id = authenticated_user_id(&state, &headers).await?;
+    let result = sqlx::query("DELETE FROM grades WHERE id = ? AND user_id = ?")
+        .bind(id)
+        .bind(user_id)
+        .execute(&state.pool)
+        .await
+        .map_err(ApiError::internal)?;
+    if result.rows_affected() == 0 {
+        return Err(ApiError::new(StatusCode::NOT_FOUND, "Grade not found."));
+    }
+    Ok(StatusCode::NO_CONTENT.into_response())
+}
+
+fn validate_grade(grade: &SaveGradeRequest) -> Result<&str, ApiError> {
+    let error = |message| Err(ApiError::new(StatusCode::BAD_REQUEST, message));
+    let name = grade.name.trim();
+    if name.chars().count() > 120 || name.chars().any(char::is_control) {
+        return error("Grade name must be 120 characters or fewer.");
+    }
+    if grade
+        .grade
+        .is_some_and(|value| !(0..=2_000).contains(&value))
+    {
+        return error("Grade must be between 0 and 20.");
+    }
+    if let Some(date) = &grade.grade_date {
+        if !valid_calendar_date(date) {
+            return error("Enter a valid grade date.");
+        }
+    }
+    Ok(name)
 }
 
 async fn list_time_entries(
@@ -2730,11 +3247,12 @@ fn clear_session_cookie(response: &mut Response, secure: bool) -> Result<(), Api
 #[cfg(test)]
 mod tests {
     use super::{
-        SaveCalendarEventRequest, SaveTimeEntryRequest, encrypt_university_token,
-        ensure_course_column, is_public_ip, normalize_email, normalize_shortcut_url,
-        parse_encryption_key, valid_calendar_date, validate_calendar_event, validate_course_fields,
-        validate_note_fields, validate_password, validate_shortcut_name, validate_task_text,
-        validate_time_entry, validate_topic_name, validate_university_token, validate_username,
+        SaveCalendarEventRequest, SaveGradeRequest, SaveTimeEntryRequest, SaveTimeGoalRequest,
+        encrypt_university_token, ensure_course_column, is_public_ip, normalize_email,
+        normalize_shortcut_url, parse_encryption_key, valid_calendar_date, validate_calendar_event,
+        validate_course_fields, validate_grade, validate_note_fields, validate_password,
+        validate_shortcut_name, validate_task_text, validate_time_entry, validate_time_goal,
+        validate_topic_name, validate_university_token, validate_username,
     };
     use aes_gcm::{
         Aes256Gcm, Nonce,
@@ -2781,6 +3299,45 @@ mod tests {
         assert!(validate_task_text(" ").is_err());
         assert!(validate_task_text(&"t".repeat(301)).is_err());
         assert!(validate_task_text("task\nwith newline").is_err());
+    }
+
+    #[test]
+    fn grades_need_no_details_but_stay_within_range() {
+        let check = |name: &str, grade, date: Option<&str>| {
+            validate_grade(&SaveGradeRequest {
+                course_id: None,
+                name: name.to_owned(),
+                grade,
+                grade_date: date.map(str::to_owned),
+            })
+            .map(str::to_owned)
+            .ok()
+        };
+        assert_eq!(check(" ", None, None).as_deref(), Some(""));
+        assert!(check("Exam", Some(0), Some("2027-01-20")).is_some());
+        assert!(check("Exam", Some(2_000), None).is_some());
+        assert!(check("Exam", Some(2_001), None).is_none());
+        assert!(check("Exam", Some(-1), None).is_none());
+        assert!(check(&"x".repeat(121), None, None).is_none());
+        assert!(check("Exam", None, Some("2027-02-30")).is_none());
+    }
+
+    #[test]
+    fn goals_require_a_known_period_and_a_reachable_target() {
+        let check = |period: &str, minutes, from_date: &str| {
+            validate_time_goal(&SaveTimeGoalRequest {
+                from_date: from_date.to_owned(),
+                topic_id: None,
+                period: period.to_owned(),
+                minutes,
+            })
+        };
+        assert!(check("total", 60_000, "2026-12-30").is_ok());
+        assert!(check("daily", 1_440, "2026-12-30").is_ok());
+        assert!(check("daily", 1_441, "2026-12-30").is_err());
+        assert!(check("weekly", 0, "2026-12-30").is_err());
+        assert!(check("yearly", 60, "2026-12-30").is_err());
+        assert!(check("monthly", 60, "2026-02-30").is_err());
     }
 
     #[test]

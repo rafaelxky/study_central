@@ -1170,6 +1170,152 @@
   padding: 0;
 }
 
+.hours-page .dashboard-heading {
+  margin-bottom: 22px;
+}
+
+.hours-bar {
+  align-items: center;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px 20px;
+  justify-content: space-between;
+  margin-bottom: 18px;
+}
+
+.subpage-buttons {
+  display: flex;
+  gap: 10px;
+}
+
+.subpage-buttons button,
+.secondary-button {
+  background: #1b1b24;
+  border: 1px solid #34353f;
+  border-radius: 8px;
+  color: #c6c4cf;
+  cursor: pointer;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  height: 42px;
+  min-width: 110px;
+  padding: 0 20px;
+}
+
+.subpage-buttons button:hover,
+.secondary-button:hover {
+  background: #24212f;
+  color: #e8e5ef;
+}
+
+.subpage-buttons button[aria-current] {
+  background: #29243d;
+  border-color: #9c83e7;
+  color: #d3c4ff;
+}
+
+.secondary-button,
+.secondary-button:hover {
+  border-color: #bda7f5;
+  color: #bda7f5;
+}
+
+.goal {
+  background: #1b1b24;
+  border: 1px solid #2e2d38;
+  border-radius: 9px;
+  padding: 11px 12px 13px 15px;
+}
+
+.goal-heading {
+  align-items: center;
+  display: flex;
+  gap: 6px;
+}
+
+.goal-heading .hours-entry-title {
+  flex: 1;
+  min-width: 0;
+}
+
+.goal-heading strong {
+  color: #e8e5ef;
+  font-size: 12px;
+  font-weight: 600;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.goal-bar {
+  background: #121319;
+  border-radius: 6px;
+  height: 8px;
+  margin: 8px 3px 9px 0;
+  overflow: hidden;
+}
+
+.goal-bar > span {
+  background: #bda7f5;
+  border-radius: 6px;
+  display: block;
+  height: 100%;
+}
+
+.goal-bar > .goal-bar-completed {
+  background: #83c9ad;
+}
+
+.goal-status {
+  align-items: center;
+  color: #9294a1;
+  display: flex;
+  flex-wrap: wrap;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  gap: 5px 16px;
+}
+
+.goal-status > span:first-child {
+  color: #d3c4ff;
+}
+
+.goal-status .goal-completed,
+.goal-history .goal-completed {
+  color: #83c9ad;
+}
+
+.goal-history .goal-missed {
+  color: #f0b5be;
+}
+
+.goal-history-button {
+  margin-left: auto;
+}
+
+.goal-history {
+  border-top: 1px solid #2e2d38;
+  color: #9294a1;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  list-style: none;
+  margin: 11px 0 0;
+  max-height: 260px;
+  overflow-y: auto;
+  padding: 6px 3px 0 0;
+}
+
+.goal-history li {
+  display: grid;
+  gap: 4px 14px;
+  grid-template-columns: minmax(0, 1fr) auto 66px;
+  padding: 5px 0;
+}
+
+.goal-history li > span:last-child {
+  text-align: right;
+}
+
 .hours-filter {
   align-items: center;
   display: flex;
@@ -1177,6 +1323,23 @@
   gap: 12px;
   margin-bottom: 14px;
   min-height: 34px;
+}
+
+.hours-total {
+  color: #9294a1;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  margin-left: auto;
+}
+
+/* Keeps the header in place when switching between Entries and Goals. */
+html:has(.hours-page) {
+  scrollbar-gutter: stable;
+}
+
+.hours-actions .add-shortcut-button {
+  height: 42px;
+  min-width: 118px;
 }
 
 .hours-filter label {
@@ -1208,6 +1371,54 @@
 .hours-filter select:focus {
   border-color: #9c83e7;
   box-shadow: 0 0 0 3px #8e75ed1a;
+}
+
+@media (max-width: 400px) {
+  .subpage-buttons,
+  .hours-actions {
+    width: 100%;
+  }
+
+  .subpage-buttons button,
+  .hours-actions button {
+    flex: 1;
+    min-width: 0;
+    padding: 0 8px;
+  }
+
+  .goals-filters,
+  .grades-filters {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+  }
+
+  .grades-filters input {
+    min-width: 0;
+    width: 100%;
+  }
+
+  .goals-filters label,
+  .grades-filters label {
+    align-items: stretch;
+    flex-direction: column;
+    gap: 5px;
+    min-width: 0;
+  }
+
+  .goals-filters .text-action,
+  .grades-filters .text-action {
+    align-self: end;
+    height: 34px;
+    justify-self: start;
+  }
+
+  .goal-history li {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+
+  .goal-history li > span:first-child {
+    grid-column: 1 / -1;
+  }
 }
 
 .hours-entry {
@@ -1249,7 +1460,7 @@
 .hours-actions {
   align-items: center;
   display: flex;
-  gap: 16px;
+  gap: 10px;
 }
 
 .hours-entry-topic {
@@ -1284,6 +1495,7 @@
 }
 
 .hours-topics li span {
+  flex: 1;
   min-width: 0;
   overflow-wrap: anywhere;
 }
@@ -1338,6 +1550,100 @@
 
 .hours-end-button:hover {
   background: #352e4f;
+}
+
+.grade-group + .grade-group {
+  margin-top: 24px;
+}
+
+.grade-group-heading {
+  align-items: center;
+  display: flex;
+  gap: 4px;
+  margin-bottom: 6px;
+  max-width: 850px;
+}
+
+.grade-group h2 {
+  color: #e1deea;
+  font-size: 13px;
+  font-weight: 600;
+  margin: 0 4px 0 5px;
+}
+
+.grade-group-empty {
+  color: #9294a1;
+  font-size: 11px;
+  margin: 0;
+}
+
+.course-field {
+  display: grid;
+  gap: 7px;
+  position: relative;
+}
+
+.course-field ul {
+  background: #1b1b24;
+  border: 1px solid #3b3552;
+  border-radius: 7px;
+  box-shadow: 0 12px 30px #0009;
+  left: 0;
+  list-style: none;
+  margin: 4px 0 0;
+  max-height: 180px;
+  overflow-y: auto;
+  padding: 4px;
+  position: absolute;
+  right: 0;
+  top: 100%;
+  z-index: 1;
+}
+
+.course-field li {
+  align-items: center;
+  border-radius: 6px;
+  color: #e8e5ef;
+  cursor: pointer;
+  display: flex;
+  font-size: 12px;
+  gap: 9px;
+  overflow-wrap: anywhere;
+  padding: 9px;
+}
+
+.course-field li[aria-selected="true"] {
+  background: #29243d;
+  color: #d3c4ff;
+}
+
+.course-field-new {
+  color: #d3c4ff;
+  font-size: 11px;
+}
+
+.grade-group h2,
+.grade-name {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 400px) {
+  .grades-page .hours-entry {
+    flex-wrap: wrap;
+    justify-content: flex-end;
+  }
+
+  .grades-page .hours-entry-copy {
+    flex-basis: 100%;
+  }
+}
+
+.course-material-item .course-grade-value {
+  color: #d3c4ff;
+  flex: 0 0 auto;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
 }
 
 .notification-list {
@@ -2030,6 +2336,53 @@
   font-size: 11px;
   margin: 0;
   padding: 9px 10px;
+}
+
+.auth-dialog .delete-dialog-title {
+  font-size: 18px;
+  letter-spacing: -0.3px;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+.delete-dialog-detail {
+  color: #9294a1;
+  font-size: 12px;
+  margin: 8px 0 0;
+}
+
+.delete-dialog-actions {
+  display: grid;
+  gap: 10px;
+  grid-template-columns: 1fr 1fr;
+  margin-top: 24px;
+}
+
+.delete-dialog-cancel,
+.delete-dialog-confirm {
+  background: transparent;
+  border: 1px solid #34353f;
+  border-radius: 7px;
+  color: #e8e5ef;
+  cursor: pointer;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 650;
+  height: 41px;
+}
+
+.delete-dialog-cancel:hover {
+  background: #24212f;
+}
+
+.delete-dialog-confirm {
+  background: #3a2028;
+  border-color: #693340;
+  color: #f0c2c8;
+}
+
+.delete-dialog-confirm:hover {
+  background: #4c2933;
 }
 
 .auth-switch {

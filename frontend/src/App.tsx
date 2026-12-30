@@ -1,7 +1,21 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react'
 import './App.css'
+import { localDateString, parseLocalDate, shiftDate } from './dates.ts'
+import {
+  currentVersion,
+  editFromDate,
+  formatDurationInput,
+  goalHistory,
+  goalProgress,
+  parseDuration,
+  type Goal,
+  type GoalPeriod,
+  type GoalResult,
+} from './goals.ts'
+import { formatGrade, parseGrade, PASSING_GRADE } from './grades.ts'
 
 type IconName =
+  | 'grade'
   | 'search'
   | 'chevron'
   | 'bell'
@@ -19,7 +33,7 @@ type IconName =
   | 'edit'
   | 'required'
 type AuthMode = 'login' | 'register'
-type WorkspacePage = 'dashboard' | 'courses' | 'notes' | 'calendar' | 'hours' | 'notifications'
+type WorkspacePage = 'dashboard' | 'courses' | 'notes' | 'calendar' | 'hours' | 'goals' | 'grades' | 'notifications'
 
 type User = {
   id: string
@@ -43,6 +57,26 @@ type CoursesResponse = {
   courses?: Course[]
   course?: Course
   error?: string
+}
+
+// grade is hundredths of a point out of 20, null until known.
+type Grade = {
+  id: string
+  course_id: string | null
+  name: string
+  grade: number | null
+  grade_date: string | null
+}
+
+type GradesResponse = {
+  grades?: Grade[]
+  grade?: Grade
+  error?: string
+}
+
+type GradeEditorState = {
+  grade: Grade | null
+  courseId: string
 }
 
 type Shortcut = {
@@ -125,9 +159,11 @@ type TimeEntry = {
   topic_id: string | null
 }
 
+// Every course has its own topic; course_id is null for the other topics.
 type TimeTopic = {
   id: string
   name: string
+  course_id: string | null
 }
 
 type TimeTopicsResponse = {
@@ -140,6 +176,19 @@ type TimeEntriesResponse = {
   entries?: TimeEntry[]
   entry?: TimeEntry
   error?: string
+}
+
+type TimeGoalsResponse = {
+  goals?: Goal[]
+  goal?: Goal
+  error?: string
+}
+
+type GoalDraft = {
+  goal: Goal | null
+  topicId: string
+  period: GoalPeriod
+  duration: string
 }
 
 type TimeEntryDraft = {
@@ -169,6 +218,12 @@ const CALENDAR_COLORS = [
   { value: '#d99bc8', label: 'Pink' },
 ]
 const COURSE_COLORS = CALENDAR_COLORS
+const GOAL_PERIODS: { value: GoalPeriod; label: string }[] = [
+  { value: 'total', label: 'Total' },
+  { value: 'daily', label: 'Daily' },
+  { value: 'weekly', label: 'Weekly' },
+  { value: 'monthly', label: 'Monthly' },
+]
 const WEEKDAYS = [
   { value: 1, short: 'Mon', label: 'Monday' },
   { value: 2, short: 'Tue', label: 'Tuesday' },
@@ -178,24 +233,6 @@ const WEEKDAYS = [
   { value: 6, short: 'Sat', label: 'Saturday' },
   { value: 7, short: 'Sun', label: 'Sunday' },
 ]
-
-function localDateString(date: Date): string {
-  const year = date.getFullYear()
-  const month = String(date.getMonth() + 1).padStart(2, '0')
-  const day = String(date.getDate()).padStart(2, '0')
-  return `${year}-${month}-${day}`
-}
-
-function parseLocalDate(date: string): Date {
-  const [year, month, day] = date.split('-').map(Number)
-  return new Date(year, month - 1, day)
-}
-
-function shiftDate(date: string, days: number): string {
-  const shifted = parseLocalDate(date)
-  shifted.setDate(shifted.getDate() + days)
-  return localDateString(shifted)
-}
 
 function formatCalendarDate(date: string, options?: Intl.DateTimeFormatOptions): string {
   return parseLocalDate(date).toLocaleDateString(undefined, options ?? {
@@ -248,6 +285,8 @@ function workspacePageFromPath(pathname: string): WorkspacePage {
   if (pathname === '/notes') return 'notes'
   if (pathname === '/calendar') return 'calendar'
   if (pathname === '/hours') return 'hours'
+  if (pathname === '/hours/goals') return 'goals'
+  if (pathname === '/grades') return 'grades'
   if (pathname === '/notifications') return 'notifications'
   return 'dashboard'
 }
@@ -361,8 +400,8 @@ function readCachedUser(): User | null {
 
     localStorage.removeItem(CACHED_USER_KEY)
     return null
-  } catch (storageError) {
-    console.warn('Could not restore the cached account profile.', storageError)
+  } catch {
+    // The cache only speeds up the first render; the session check loads the profile anyway.
     return null
   }
 }
@@ -374,13 +413,14 @@ function cacheUser(user: User | null) {
     } else {
       localStorage.removeItem(CACHED_USER_KEY)
     }
-  } catch (storageError) {
-    console.warn('Could not update the cached account profile.', storageError)
+  } catch {
+    // The cache is optional; the profile is loaded from the server on every visit.
   }
 }
 
 function Icon({ name, size = 20 }: { name: IconName; size?: number }) {
   const paths: Record<IconName, React.ReactNode> = {
+    grade: <><path d="m2 9 10-5 10 5-10 5z" /><path d="M6 11.5V17c3 2.5 9 2.5 12 0v-5.5M22 9v6" /></>,
     search: <><circle cx="11" cy="11" r="7" /><path d="m20 20-4-4" /></>,
     chevron: <path d="m9 18 6-6-6-6" />,
     bell: <><path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9" /><path d="M10 21h4" /></>,
@@ -413,6 +453,44 @@ function Icon({ name, size = 20 }: { name: IconName; size?: number }) {
     >
       {paths[name]}
     </svg>
+  )
+}
+
+type Deletion = {
+  title: string
+  detail?: string
+  onDelete: () => void
+}
+
+function DeleteDialog({ deletion, onClose }: { deletion: Deletion; onClose: () => void }) {
+  return (
+    <div
+      className="auth-overlay"
+      onKeyDown={(event) => {
+        if (event.key === 'Escape') onClose()
+      }}
+      onMouseDown={(event) => {
+        if (event.target === event.currentTarget) onClose()
+      }}
+    >
+      <section aria-labelledby="delete-dialog-title" aria-modal="true" className="auth-dialog" role="alertdialog">
+        <h1 className="delete-dialog-title" id="delete-dialog-title">{deletion.title}</h1>
+        {deletion.detail && <p className="delete-dialog-detail">{deletion.detail}</p>}
+        <div className="delete-dialog-actions">
+          <button autoFocus className="delete-dialog-cancel" onClick={onClose} type="button">Cancel</button>
+          <button
+            className="delete-dialog-confirm"
+            onClick={() => {
+              onClose()
+              deletion.onDelete()
+            }}
+            type="button"
+          >
+            Delete
+          </button>
+        </div>
+      </section>
+    </div>
   )
 }
 
@@ -525,6 +603,21 @@ async function calendarEventsRequest(
   return readApiResponse<CalendarEventsResponse>(response, 'Could not manage calendar events.')
 }
 
+async function gradesRequest(
+  path = '',
+  options: { method?: 'GET' | 'POST' | 'PUT' | 'DELETE'; body?: object } = {},
+): Promise<GradesResponse> {
+  const response = await fetch(`/api/grades${path}`, {
+    method: options.method ?? 'GET',
+    headers: options.body ? { 'Content-Type': 'application/json' } : undefined,
+    credentials: 'same-origin',
+    body: options.body ? JSON.stringify(options.body) : undefined,
+  })
+
+  if (response.status === 204) return {}
+  return readApiResponse<GradesResponse>(response, 'Could not manage grades.')
+}
+
 async function timeEntriesRequest(
   path = '',
   options: { method?: 'GET' | 'POST' | 'PUT' | 'DELETE'; body?: object } = {},
@@ -542,7 +635,7 @@ async function timeEntriesRequest(
 
 async function timeTopicsRequest(
   path = '',
-  options: { method?: 'GET' | 'POST' | 'DELETE'; body?: object } = {},
+  options: { method?: 'GET' | 'POST' | 'PUT' | 'DELETE'; body?: object } = {},
 ): Promise<TimeTopicsResponse> {
   const response = await fetch(`/api/time-topics${path}`, {
     method: options.method ?? 'GET',
@@ -553,6 +646,21 @@ async function timeTopicsRequest(
 
   if (response.status === 204) return {}
   return readApiResponse<TimeTopicsResponse>(response, 'Could not manage topics.')
+}
+
+async function timeGoalsRequest(
+  path = '',
+  options: { method?: 'GET' | 'POST' | 'PUT' | 'DELETE'; body?: object } = {},
+): Promise<TimeGoalsResponse> {
+  const response = await fetch(`/api/time-goals${path}`, {
+    method: options.method ?? 'GET',
+    headers: options.body ? { 'Content-Type': 'application/json' } : undefined,
+    credentials: 'same-origin',
+    body: options.body ? JSON.stringify(options.body) : undefined,
+  })
+
+  if (response.status === 204) return {}
+  return readApiResponse<TimeGoalsResponse>(response, 'Could not manage goals.')
 }
 
 async function universityTokenRequest(
@@ -628,7 +736,341 @@ function formatEntryTimes(entry: TimeEntry): string {
   return `${time(entry.started_at)} – ${endPrefix}${time(entry.ended_at)}`
 }
 
-function HoursPage() {
+function makeGoalDraft(goal?: Goal): GoalDraft {
+  if (!goal) return { goal: null, topicId: '', period: 'total', duration: '' }
+  const version = currentVersion(goal)
+  return {
+    goal,
+    topicId: version.topic_id ?? '',
+    period: version.period,
+    duration: formatDurationInput(version.minutes),
+  }
+}
+
+function formatGoalPeriod(result: GoalResult): string {
+  if (result.period === 'monthly') return formatCalendarDate(result.start, { month: 'long', year: 'numeric' })
+  const day: Intl.DateTimeFormatOptions = { day: 'numeric', month: 'short', year: 'numeric' }
+  if (result.period === 'daily') return formatCalendarDate(result.start, day)
+  return `${formatCalendarDate(result.start, { day: 'numeric', month: 'short' })} – ${formatCalendarDate(result.end, day)}`
+}
+
+function GoalsView({
+  draft,
+  entries,
+  goals,
+  onDraftChange,
+  onGoalsChange,
+  topics,
+}: {
+  draft: GoalDraft | null
+  entries: TimeEntry[]
+  goals: Goal[]
+  onDraftChange: (draft: GoalDraft | null) => void
+  onGoalsChange: (update: (goals: Goal[]) => Goal[]) => void
+  topics: TimeTopic[]
+}) {
+  const [today, setToday] = useState(() => localDateString(new Date()))
+  // Topic: '' shows every goal, 'all' the goals that cover all topics, otherwise a topic id.
+  const [topicFilter, setTopicFilter] = useState('')
+  const [periodFilter, setPeriodFilter] = useState('')
+  const [statusFilter, setStatusFilter] = useState('')
+  const [historyGoalId, setHistoryGoalId] = useState<string | null>(null)
+  const [saving, setSaving] = useState(false)
+  const [draftError, setDraftError] = useState('')
+  const [error, setError] = useState('')
+  const [deletion, setDeletion] = useState<Deletion | null>(null)
+
+  // Goals restart on their own while the page stays open.
+  useEffect(() => {
+    const timer = window.setInterval(() => setToday(localDateString(new Date())), 30_000)
+    return () => window.clearInterval(timer)
+  }, [])
+
+  const topicNames = new Map(topics.map((topic) => [topic.id, topic.name]))
+  const topicName = (topicId: string | null) => topicId === null ? 'All topics' : topicNames.get(topicId) ?? ''
+  const periodLabel = (period: GoalPeriod) => GOAL_PERIODS.find((item) => item.value === period)?.label ?? ''
+
+  function matchesFilters(goal: Goal): boolean {
+    const version = currentVersion(goal)
+    return (!topicFilter || (version.topic_id ?? 'all') === topicFilter)
+      && (!periodFilter || version.period === periodFilter)
+      && (!statusFilter || goalProgress(goal, entries, today).completed === (statusFilter === 'completed'))
+  }
+
+  function clearFilters() {
+    setTopicFilter('')
+    setPeriodFilter('')
+    setStatusFilter('')
+  }
+
+  function closeEditor() {
+    setDraftError('')
+    onDraftChange(null)
+  }
+
+  async function submitGoal(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    if (!draft) return
+    const minutes = parseDuration(draft.duration)
+    if (minutes === null) {
+      setDraftError('Enter hours and minutes, such as 6:30.')
+      return
+    }
+    setSaving(true)
+    setDraftError('')
+    try {
+      const { goal } = await timeGoalsRequest(draft.goal ? `/${encodeURIComponent(draft.goal.id)}` : '', {
+        method: draft.goal ? 'PUT' : 'POST',
+        body: {
+          topic_id: draft.topicId || null,
+          period: draft.period,
+          minutes,
+          from_date: draft.goal ? editFromDate(draft.goal, draft.period, today) : today,
+        },
+      })
+      if (!goal) throw new Error('The server did not return the goal.')
+      onGoalsChange((current) => [...current.filter((item) => item.id !== goal.id), goal])
+      if (!matchesFilters(goal)) clearFilters()
+      closeEditor()
+    } catch (requestError) {
+      setDraftError(requestError instanceof Error ? requestError.message : 'Could not save the goal.')
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  async function removeGoal(goal: Goal) {
+    setError('')
+    try {
+      await timeGoalsRequest(`/${encodeURIComponent(goal.id)}`, { method: 'DELETE' })
+      onGoalsChange((current) => current.filter((item) => item.id !== goal.id))
+    } catch (requestError) {
+      setError(requestError instanceof Error ? requestError.message : 'Could not delete the goal.')
+    }
+  }
+
+  const periodOrder = (goal: Goal) => GOAL_PERIODS.findIndex((item) => item.value === currentVersion(goal).period)
+  const visibleGoals = goals.filter(matchesFilters).sort((a, b) =>
+    topicName(currentVersion(a).topic_id).localeCompare(topicName(currentVersion(b).topic_id))
+      || periodOrder(a) - periodOrder(b)
+      || a.id.localeCompare(b.id),
+  )
+
+  return (
+    <>
+      {error && <p className="global-error" role="alert">{error}</p>}
+      <div className="hours-filter goals-filters">
+        <label>
+          Topic
+          <select onChange={(event) => setTopicFilter(event.target.value)} value={topicFilter}>
+            <option value="">Any</option>
+            <option value="all">All topics</option>
+            {topics.map((topic) => (
+              <option key={topic.id} value={topic.id}>{topic.name}</option>
+            ))}
+          </select>
+        </label>
+        <label>
+          Period
+          <select onChange={(event) => setPeriodFilter(event.target.value)} value={periodFilter}>
+            <option value="">Any</option>
+            {GOAL_PERIODS.map((period) => (
+              <option key={period.value} value={period.value}>{period.label}</option>
+            ))}
+          </select>
+        </label>
+        <label>
+          Status
+          <select onChange={(event) => setStatusFilter(event.target.value)} value={statusFilter}>
+            <option value="">Any</option>
+            <option value="active">In progress</option>
+            <option value="completed">Completed</option>
+          </select>
+        </label>
+        {(topicFilter || periodFilter || statusFilter) && (
+          <button className="text-action" onClick={clearFilters} type="button">Clear</button>
+        )}
+      </div>
+      {goals.length === 0 ? (
+        <div className="empty-shortcuts">
+          <span className="empty-shortcuts-icon"><Icon name="check" size={22} /></span>
+          <h2>No goals yet</h2>
+        </div>
+      ) : visibleGoals.length === 0 ? (
+        <div className="shortcuts-message">No goals found.</div>
+      ) : (
+        <ul aria-label="Your goals" className="hours-list">
+          {visibleGoals.map((goal) => {
+            const version = currentVersion(goal)
+            const progress = goalProgress(goal, entries, today)
+            const history = goalHistory(goal, entries, today)
+            const name = `${topicName(version.topic_id)}, ${periodLabel(version.period)}`
+            const percent = Math.min(100, Math.floor((progress.seconds / progress.targetSeconds) * 100))
+            const secondsLeft = progress.targetSeconds - progress.seconds
+            const historyOpen = historyGoalId === goal.id
+            return (
+              <li className="goal" key={goal.id}>
+                <div className="goal-heading">
+                  <div className="hours-entry-title">
+                    <strong>{topicName(version.topic_id)}</strong>
+                    <span className="hours-entry-topic">{periodLabel(version.period)}</span>
+                  </div>
+                  <button
+                    aria-label={`Edit ${name}`}
+                    className="calendar-item-button"
+                    onClick={() => onDraftChange(makeGoalDraft(goal))}
+                    title="Edit"
+                    type="button"
+                  >
+                    <Icon name="edit" size={15} />
+                  </button>
+                  <button
+                    aria-label={`Delete ${name}`}
+                    className="calendar-item-button calendar-item-delete"
+                    onClick={() => setDeletion({
+                      title: `Delete ${topicName(version.topic_id)} (${periodLabel(version.period)})?`,
+                      detail: history.length > 0 ? 'Its history will be deleted. Your hours will be kept.' : 'Your hours will be kept.',
+                      onDelete: () => void removeGoal(goal),
+                    })}
+                    title="Delete"
+                    type="button"
+                  >
+                    <Icon name="trash" size={15} />
+                  </button>
+                </div>
+                <div
+                  aria-label={name}
+                  aria-valuemax={100}
+                  aria-valuemin={0}
+                  aria-valuenow={percent}
+                  className="goal-bar"
+                  role="progressbar"
+                >
+                  <span className={progress.completed ? 'goal-bar-completed' : undefined} style={{ width: `${percent}%` }} />
+                </div>
+                <div className="goal-status">
+                  <span>{formatDuration(progress.seconds)} / {formatDuration(progress.targetSeconds)}</span>
+                  {progress.completed ? (
+                    <span className="goal-completed">
+                      Completed{progress.completedOn && ` ${formatCalendarDate(progress.completedOn, { day: 'numeric', month: 'short', year: 'numeric' })}`}
+                    </span>
+                  ) : (
+                    <span>
+                      {formatDuration(Math.ceil(secondsLeft / 60) * 60)} left
+                      {progress.daysLeft !== null && progress.daysLeft > 1
+                        && ` · ${formatDuration(Math.ceil(secondsLeft / progress.daysLeft / 60) * 60)}/day`}
+                    </span>
+                  )}
+                  {history.length > 0 && (
+                    <button
+                      aria-expanded={historyOpen}
+                      aria-label={`History of ${name}`}
+                      className="text-action goal-history-button"
+                      onClick={() => setHistoryGoalId(historyOpen ? null : goal.id)}
+                      type="button"
+                    >
+                      History {history.filter((result) => result.completed).length}/{history.length}
+                    </button>
+                  )}
+                </div>
+                {historyOpen && history.length > 0 && (
+                  <ul aria-label={`Past results of ${name}`} className="goal-history">
+                    {history.map((result) => (
+                      <li key={`${result.period}-${result.start}`}>
+                        <span>{formatGoalPeriod(result)}</span>
+                        <span>{formatDuration(result.seconds)} / {formatDuration(result.targetSeconds)}</span>
+                        <span className={result.completed ? 'goal-completed' : 'goal-missed'}>
+                          {result.completed ? 'Completed' : 'Missed'}
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </li>
+            )
+          })}
+        </ul>
+      )}
+
+      {draft && (
+        <div
+          className="auth-overlay"
+          onMouseDown={(event) => {
+            if (event.target === event.currentTarget) closeEditor()
+          }}
+        >
+          <section aria-labelledby="goal-editor-title" aria-modal="true" className="auth-dialog" role="dialog">
+            <button aria-label="Close" className="auth-close" onClick={closeEditor} type="button">×</button>
+            <span className="university-icon"><Icon name="check" size={19} /></span>
+            <h1 id="goal-editor-title">{draft.goal ? 'Edit goal' : 'Add goal'}</h1>
+            <form className="auth-form" onSubmit={submitGoal}>
+              <label className="course-select">
+                Topic
+                <select onChange={(event) => onDraftChange({ ...draft, topicId: event.target.value })} value={draft.topicId}>
+                  <option value="">All topics</option>
+                  {topics.map((topic) => (
+                    <option key={topic.id} value={topic.id}>{topic.name}</option>
+                  ))}
+                </select>
+              </label>
+              <label className="course-select">
+                Period
+                <select
+                  onChange={(event) => {
+                    const period = GOAL_PERIODS.find((item) => item.value === event.target.value)?.value
+                    if (period) onDraftChange({ ...draft, period })
+                  }}
+                  value={draft.period}
+                >
+                  {GOAL_PERIODS.map((period) => (
+                    <option key={period.value} value={period.value}>{period.label}</option>
+                  ))}
+                </select>
+              </label>
+              <label>
+                <span className="required-label">Hours <Icon name="required" size={11} /></span>
+                <input
+                  autoComplete="off"
+                  autoFocus
+                  inputMode="decimal"
+                  onBlur={() => {
+                    const minutes = parseDuration(draft.duration)
+                    if (minutes !== null) onDraftChange({ ...draft, duration: formatDurationInput(minutes) })
+                  }}
+                  onChange={(event) => {
+                    setDraftError('')
+                    onDraftChange({ ...draft, duration: event.target.value })
+                  }}
+                  placeholder="h:mm"
+                  required
+                  type="text"
+                  value={draft.duration}
+                />
+              </label>
+              {draftError && <p className="auth-error" role="alert">{draftError}</p>}
+              <button className="auth-submit" disabled={saving} type="submit">
+                {saving ? 'Saving…' : draft.goal ? 'Save changes' : 'Add goal'}
+              </button>
+            </form>
+          </section>
+        </div>
+      )}
+      {deletion && <DeleteDialog deletion={deletion} onClose={() => setDeletion(null)} />}
+    </>
+  )
+}
+
+function HoursPage({
+  courses,
+  onEditCourse,
+  onNavigate,
+  page,
+}: {
+  courses: Course[]
+  onEditCourse: (course: Course) => void
+  onNavigate: (page: WorkspacePage) => void
+  page: 'hours' | 'goals'
+}) {
   const [entries, setEntries] = useState<TimeEntry[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
@@ -638,7 +1080,11 @@ function HoursPage() {
   const [topicFilter, setTopicFilter] = useState('')
   const [saving, setSaving] = useState(false)
   const [draftError, setDraftError] = useState('')
-  const [topics, setTopics] = useState<TimeTopic[]>([])
+  const [savedTopics, setTopics] = useState<TimeTopic[]>([])
+  const [deletion, setDeletion] = useState<Deletion | null>(null)
+  const [goals, setGoals] = useState<Goal[]>([])
+  const [goalDraft, setGoalDraft] = useState<GoalDraft | null>(null)
+  const [editingTopicId, setEditingTopicId] = useState<string | null>(null)
   const [topicsOpen, setTopicsOpen] = useState(false)
   const [topicName, setTopicName] = useState('')
   const [topicSaving, setTopicSaving] = useState(false)
@@ -646,11 +1092,12 @@ function HoursPage() {
 
   useEffect(() => {
     let active = true
-    void Promise.all([timeEntriesRequest(), timeTopicsRequest()])
-      .then(([entriesResult, topicsResult]) => {
+    void Promise.all([timeEntriesRequest(), timeTopicsRequest(), timeGoalsRequest()])
+      .then(([entriesResult, topicsResult, goalsResult]) => {
         if (!active) return
         setEntries(entriesResult.entries ?? [])
         setTopics(topicsResult.topics ?? [])
+        setGoals(goalsResult.goals ?? [])
       })
       .catch((requestError: unknown) => {
         if (active) setError(requestError instanceof Error ? requestError.message : 'Could not load time entries.')
@@ -665,9 +1112,7 @@ function HoursPage() {
 
   function openEditor(entry?: TimeEntry) {
     setDraftError('')
-    const newDraft = makeTimeEntryDraft(entry)
-    if (!entry && topicFilter !== 'none') newDraft.topicId = topicFilter
-    setDraft(newDraft)
+    setDraft(makeTimeEntryDraft(entry))
   }
 
   async function saveEntry(id: string | null, startedAt: number, endedAt: number | null, topicId: string | null) {
@@ -715,7 +1160,6 @@ function HoursPage() {
   }
 
   async function removeEntry(entry: TimeEntry) {
-    if (!window.confirm(`Delete the entry from ${formatEntryDate(entry.started_at)} (${formatEntryTimes(entry)})?`)) return
     setError('')
     try {
       await timeEntriesRequest(`/${encodeURIComponent(entry.id)}`, { method: 'DELETE' })
@@ -725,9 +1169,21 @@ function HoursPage() {
     }
   }
 
-  function openTopics() {
-    setTopicName('')
+  // Courses are topics too, and follow their course when it is renamed.
+  const coursesById = new Map(courses.map((course) => [course.id, course]))
+  const topicCourse = (topic: TimeTopic) => topic.course_id === null ? undefined : coursesById.get(topic.course_id)
+  const topics = savedTopics
+    .map((topic) => ({ ...topic, name: topicCourse(topic)?.name ?? topic.name }))
+    .sort((a, b) => a.name.localeCompare(b.name))
+
+  function editTopic(topic: TimeTopic | null) {
+    setEditingTopicId(topic?.id ?? null)
+    setTopicName(topic?.name ?? '')
     setTopicError('')
+  }
+
+  function openTopics() {
+    editTopic(null)
     setTopicsOpen(true)
   }
 
@@ -736,24 +1192,33 @@ function HoursPage() {
     setTopicSaving(true)
     setTopicError('')
     try {
-      const { topic } = await timeTopicsRequest('', { method: 'POST', body: { name: topicName } })
+      const { topic } = await timeTopicsRequest(editingTopicId ? `/${encodeURIComponent(editingTopicId)}` : '', {
+        method: editingTopicId ? 'PUT' : 'POST',
+        body: { name: topicName },
+      })
       if (!topic) throw new Error('The server did not return the topic.')
-      setTopics((current) => [...current, topic].sort((a, b) => a.name.localeCompare(b.name)))
-      setTopicName('')
+      setTopics((current) => [
+        ...current.filter((item) => item.id !== topic.id),
+        topic,
+      ].sort((a, b) => a.name.localeCompare(b.name)))
+      editTopic(null)
     } catch (requestError) {
-      setTopicError(requestError instanceof Error ? requestError.message : 'Could not add the topic.')
+      setTopicError(requestError instanceof Error ? requestError.message : 'Could not save the topic.')
     } finally {
       setTopicSaving(false)
     }
   }
 
   async function removeTopic(topic: TimeTopic) {
-    if (!window.confirm(`Delete "${topic.name}"? Its hours will be kept without a topic.`)) return
     setTopicError('')
     try {
       await timeTopicsRequest(`/${encodeURIComponent(topic.id)}`, { method: 'DELETE' })
       setTopics((current) => current.filter((item) => item.id !== topic.id))
       if (topicFilter === topic.id) setTopicFilter('')
+      if (editingTopicId === topic.id) editTopic(null)
+      setGoals((current) => current
+        .map((goal) => ({ ...goal, versions: goal.versions.filter((version) => version.topic_id !== topic.id) }))
+        .filter((goal) => goal.versions.length > 0))
       setEntries((current) => current.map((entry) =>
         entry.topic_id === topic.id ? { ...entry, topic_id: null } : entry,
       ))
@@ -775,26 +1240,39 @@ function HoursPage() {
   return (
     <section className="dashboard hours-page">
       <div className="dashboard-heading">
-        <div>
-          <h1>Hours</h1>
-          <p className="dashboard-description">Total: {formatDuration(totalSeconds)}</p>
-        </div>
+        <h1>Hours</h1>
+      </div>
+      <div className="hours-bar">
+        <nav aria-label="Hours" className="subpage-buttons">
+          <button aria-current={page === 'hours' ? 'page' : undefined} onClick={() => onNavigate('hours')} type="button">Entries</button>
+          <button aria-current={page === 'goals' ? 'page' : undefined} onClick={() => onNavigate('goals')} type="button">Goals</button>
+        </nav>
         <div className="hours-actions">
-          <button className="text-action" onClick={openTopics} type="button">Topics</button>
-          <button className="add-shortcut-button" onClick={() => openEditor()} type="button">
-            <Icon name="plus" size={17} /> Add hours
-          </button>
+          <button className="secondary-button" onClick={openTopics} type="button">Topics</button>
+          {page === 'goals' ? (
+            <button className="add-shortcut-button" onClick={() => setGoalDraft(makeGoalDraft())} type="button">
+              <Icon name="plus" size={17} /> Add goal
+            </button>
+          ) : (
+            <button className="add-shortcut-button" onClick={() => openEditor()} type="button">
+              <Icon name="plus" size={17} /> Add hours
+            </button>
+          )}
         </div>
       </div>
       {error && <p className="global-error" role="alert">{error}</p>}
       {loading ? (
         <div className="shortcuts-message">Loading your hours…</div>
-      ) : entries.length === 0 ? (!error && (
-        <div className="empty-shortcuts">
-          <span className="empty-shortcuts-icon"><Icon name="clock" size={22} /></span>
-          <h2>No hours yet</h2>
-        </div>
-      )) : (
+      ) : page === 'goals' ? (
+        <GoalsView
+          draft={goalDraft}
+          entries={entries}
+          goals={goals}
+          onDraftChange={setGoalDraft}
+          onGoalsChange={setGoals}
+          topics={topics}
+        />
+      ) : (entries.length > 0 || !error) && (
         <>
           <div className="hours-filter">
             <label>
@@ -816,8 +1294,14 @@ function HoursPage() {
                 </select>
               </label>
             )}
+            <span className="hours-total">Total: {formatDuration(totalSeconds)}</span>
           </div>
-          {visibleEntries.length === 0 ? (
+          {entries.length === 0 ? (
+            <div className="empty-shortcuts">
+              <span className="empty-shortcuts-icon"><Icon name="clock" size={22} /></span>
+              <h2>No hours yet</h2>
+            </div>
+          ) : visibleEntries.length === 0 ? (
             <div className="shortcuts-message">No hours found.</div>
           ) : (
             <ul aria-label="Your time entries" className="hours-list">
@@ -849,7 +1333,10 @@ function HoursPage() {
                   <button
                     aria-label={`Delete entry from ${formatEntryDate(entry.started_at)}, ${formatEntryTimes(entry)}`}
                     className="calendar-item-button calendar-item-delete"
-                    onClick={() => void removeEntry(entry)}
+                    onClick={() => setDeletion({
+                      title: `Delete ${formatEntryDate(entry.started_at)}, ${formatEntryTimes(entry)}?`,
+                      onDelete: () => void removeEntry(entry),
+                    })}
                     title="Delete"
                     type="button"
                   >
@@ -950,23 +1437,47 @@ function HoursPage() {
               </label>
               {topicError && <p className="auth-error" role="alert">{topicError}</p>}
               <button className="auth-submit" disabled={topicSaving} type="submit">
-                {topicSaving ? 'Saving…' : 'Add topic'}
+                {topicSaving ? 'Saving…' : editingTopicId ? 'Save changes' : 'Add topic'}
               </button>
             </form>
             {topics.length > 0 && (
               <ul aria-label="Your topics" className="hours-topics">
                 {topics.map((topic) => (
                   <li key={topic.id}>
+                    {topicCourse(topic) && (
+                      <i className="course-event-color" style={{ backgroundColor: topicCourse(topic)?.color }} title="Course" />
+                    )}
                     <span>{topic.name}</span>
                     <button
-                      aria-label={`Delete ${topic.name}`}
-                      className="calendar-item-button calendar-item-delete"
-                      onClick={() => void removeTopic(topic)}
-                      title="Delete"
+                      aria-label={`Edit ${topic.name}`}
+                      className="calendar-item-button"
+                      onClick={() => {
+                        const course = topicCourse(topic)
+                        if (course) onEditCourse(course)
+                        else editTopic(topic)
+                      }}
+                      title="Edit"
                       type="button"
                     >
-                      <Icon name="trash" size={15} />
+                      <Icon name="edit" size={15} />
                     </button>
+                    {topic.course_id === null && (
+                      <button
+                        aria-label={`Delete ${topic.name}`}
+                        className="calendar-item-button calendar-item-delete"
+                        onClick={() => setDeletion({
+                          title: `Delete ${topic.name}?`,
+                          detail: goals.some((goal) => goal.versions.some((version) => version.topic_id === topic.id))
+                              ? 'Its goals will be deleted. Its hours will be kept.'
+                              : 'Its hours will be kept.',
+                          onDelete: () => void removeTopic(topic),
+                        })}
+                        title="Delete"
+                        type="button"
+                      >
+                        <Icon name="trash" size={15} />
+                      </button>
+                    )}
                   </li>
                 ))}
               </ul>
@@ -974,6 +1485,403 @@ function HoursPage() {
           </section>
         </div>
       )}
+      {deletion && <DeleteDialog deletion={deletion} onClose={() => setDeletion(null)} />}
+    </section>
+  )
+}
+
+const GRADE_DATE_FORMAT: Intl.DateTimeFormatOptions = { day: 'numeric', month: 'short', year: 'numeric' }
+
+function gradeDate(grade: Grade): string {
+  return grade.grade_date ? formatCalendarDate(grade.grade_date, GRADE_DATE_FORMAT) : ''
+}
+
+// Unnamed grades are identified by their date.
+function gradeTitle(grade: Grade): string {
+  return grade.name || gradeDate(grade) || 'No name'
+}
+
+function gradeDetails(grade: Grade): string {
+  return grade.name ? gradeDate(grade) : ''
+}
+
+function findCourse(courses: Course[], name: string): Course | undefined {
+  const wanted = name.trim().toLowerCase()
+  return courses.find((course) => course.name.toLowerCase() === wanted)
+}
+
+// Type to find a course, or to add one that does not exist yet.
+function CourseField({
+  courses,
+  newCourse,
+  onChange,
+  onNewCourse,
+  required,
+  value,
+}: {
+  courses: Course[]
+  newCourse: string
+  onChange: (value: string) => void
+  onNewCourse: (name: string) => void
+  required: boolean
+  value: string
+}) {
+  const [open, setOpen] = useState(false)
+  const [active, setActive] = useState(-1)
+  const text = value.trim()
+  const exact = findCourse(courses, text)
+  const matches = exact ? courses : courses.filter((course) => course.name.toLowerCase().includes(text.toLowerCase()))
+  const options = [
+    ...matches.map((course) => ({ key: course.id, name: course.name, color: course.color, isNew: false })),
+    ...(text && !exact ? [{ key: 'new', name: text, color: '', isNew: true }] : []),
+  ]
+  const listOpen = open && options.length > 0
+
+  function choose(option: { name: string; isNew: boolean }) {
+    onChange(option.name)
+    if (option.isNew) onNewCourse(option.name)
+    setOpen(false)
+    setActive(-1)
+  }
+
+  function handleKey(event: React.KeyboardEvent<HTMLInputElement>) {
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      event.preventDefault()
+      setOpen(true)
+      const step = event.key === 'ArrowDown' ? 1 : -1
+      setActive((current) => (Math.max(current, step === 1 ? -1 : 0) + step + options.length) % Math.max(options.length, 1))
+    } else if (event.key === 'Enter' && listOpen && options[active]) {
+      event.preventDefault()
+      choose(options[active])
+    } else if (event.key === 'Escape') {
+      setOpen(false)
+    }
+  }
+
+  return (
+    <div className="course-field">
+      <label htmlFor="course-field-input">
+        <span className="required-label">Course {required && <Icon name="required" size={11} />}</span>
+      </label>
+      <input
+        aria-activedescendant={listOpen && options[active] ? `course-option-${options[active].key}` : undefined}
+        aria-autocomplete="list"
+        aria-controls="course-field-options"
+        aria-expanded={listOpen}
+        autoComplete="off"
+        id="course-field-input"
+        maxLength={64}
+        onBlur={() => setOpen(false)}
+        onChange={(event) => {
+          onChange(event.target.value)
+          setOpen(true)
+          setActive(event.target.value.trim() ? 0 : -1)
+        }}
+        onClick={() => setOpen(true)}
+        onFocus={() => setOpen(true)}
+        onKeyDown={handleKey}
+        required={required}
+        role="combobox"
+        value={value}
+      />
+      {listOpen && (
+        <ul id="course-field-options" role="listbox">
+          {options.map((option, index) => (
+            <li
+              aria-selected={index === active}
+              id={`course-option-${option.key}`}
+              key={option.key}
+              onClick={() => choose(option)}
+              onMouseDown={(event) => event.preventDefault()}
+              onMouseEnter={() => setActive(index)}
+              role="option"
+            >
+              {option.isNew
+                ? <><Icon name="plus" size={13} /><span>Add “{option.name}”</span></>
+                : <><span className="course-event-color" style={{ backgroundColor: option.color }} /><span>{option.name}</span></>}
+            </li>
+          ))}
+        </ul>
+      )}
+      {newCourse && newCourse === text && !exact && <span className="course-field-new">New course</span>}
+    </div>
+  )
+}
+
+function GradeEditor({
+  courses,
+  initial,
+  onAddCourse,
+  onClose,
+  onSaved,
+}: {
+  courses: Course[]
+  initial: GradeEditorState
+  onAddCourse: (name: string) => Promise<Course>
+  onClose: () => void
+  onSaved: (grade: Grade) => void
+}) {
+  const { grade } = initial
+  const [score, setScore] = useState(grade?.grade == null ? '' : formatGrade(grade.grade))
+  const [date, setDate] = useState(grade?.grade_date ?? '')
+  const [courseName, setCourseName] = useState(courses.find((course) => course.id === initial.courseId)?.name ?? '')
+  const [newCourse, setNewCourse] = useState('')
+  const [name, setName] = useState(grade?.name ?? '')
+  const [saving, setSaving] = useState(false)
+  const [error, setError] = useState('')
+  // Grades of a deleted course can stay without one.
+  const courseRequired = !grade || grade.course_id !== null
+
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    const gradeValue = score.trim() ? parseGrade(score) : null
+    if (score.trim() && gradeValue === null) {
+      setError('Enter a grade from 0 to 20, such as 14.5.')
+      return
+    }
+    const typedCourse = courseName.trim()
+    let course = findCourse(courses, typedCourse)
+    if (!course && (typedCourse ? newCourse !== typedCourse : courseRequired)) {
+      setError(typedCourse ? `Choose a course or add “${typedCourse}”.` : 'Choose a course.')
+      return
+    }
+    setSaving(true)
+    setError('')
+    try {
+      if (!course && typedCourse) course = await onAddCourse(typedCourse)
+      const { grade: saved } = await gradesRequest(grade ? `/${encodeURIComponent(grade.id)}` : '', {
+        method: grade ? 'PUT' : 'POST',
+        body: { course_id: course?.id ?? null, name, grade: gradeValue, grade_date: date || null },
+      })
+      if (!saved) throw new Error('The server did not return the grade.')
+      onSaved(saved)
+    } catch (requestError) {
+      setError(requestError instanceof Error ? requestError.message : 'Could not save the grade.')
+      setSaving(false)
+    }
+  }
+
+  return (
+    <div
+      className="auth-overlay"
+      onMouseDown={(event) => {
+        if (event.target === event.currentTarget) onClose()
+      }}
+    >
+      <section aria-labelledby="grade-editor-title" aria-modal="true" className="auth-dialog" role="dialog">
+        <button aria-label="Close" className="auth-close" onClick={onClose} type="button">×</button>
+        <span className="university-icon"><Icon name="grade" size={19} /></span>
+        <h1 id="grade-editor-title">{grade ? 'Edit grade' : 'Add grade'}</h1>
+        <form className="auth-form" onSubmit={submit}>
+          <div className="hours-form-times">
+            <label>
+              Grade
+              <input
+                autoComplete="off"
+                autoFocus
+                onBlur={() => {
+                  const value = parseGrade(score)
+                  if (value !== null) setScore(formatGrade(value))
+                }}
+                onChange={(event) => {
+                  setError('')
+                  setScore(event.target.value)
+                }}
+                placeholder="0–20"
+                value={score}
+              />
+            </label>
+            <label>
+              Date
+              <input onChange={(event) => setDate(event.target.value)} type="date" value={date} />
+            </label>
+          </div>
+          <CourseField
+            courses={courses}
+            newCourse={newCourse}
+            onChange={(value) => {
+              setError('')
+              setCourseName(value)
+            }}
+            onNewCourse={setNewCourse}
+            required={courseRequired}
+            value={courseName}
+          />
+          <label>
+            Name
+            <input autoComplete="off" maxLength={120} onChange={(event) => setName(event.target.value)} value={name} />
+          </label>
+          {error && <p className="auth-error" role="alert">{error}</p>}
+          <button className="auth-submit" disabled={saving} type="submit">
+            {saving ? 'Saving…' : grade ? 'Save changes' : 'Add grade'}
+          </button>
+        </form>
+      </section>
+    </div>
+  )
+}
+
+type GradeFilters = {
+  course: string
+  result: string
+  from: string
+  to: string
+}
+
+const NO_GRADE_FILTERS: GradeFilters = { course: '', result: '', from: '', to: '' }
+
+function matchesGradeFilters(grade: Grade, { course, result, from, to }: GradeFilters): boolean {
+  const gradeResult = grade.grade === null ? 'none' : grade.grade >= PASSING_GRADE ? 'passed' : 'failed'
+  return (!course || (grade.course_id ?? 'none') === course)
+    && (!result || gradeResult === result)
+    && (!from || (grade.grade_date !== null && grade.grade_date >= from))
+    && (!to || (grade.grade_date !== null && grade.grade_date <= to))
+}
+
+function GradesPage({
+  courses,
+  error,
+  filters,
+  grades,
+  loading,
+  onAdd,
+  onAddCourse,
+  onDelete,
+  onEdit,
+  onEditCourse,
+  onFiltersChange,
+}: {
+  courses: Course[]
+  error: string
+  filters: GradeFilters
+  grades: Grade[]
+  loading: boolean
+  onAdd: (courseId?: string) => void
+  onAddCourse: () => void
+  onDelete: (grade: Grade) => void
+  onEdit: (grade: Grade) => void
+  onEditCourse: (course: Course) => void
+  onFiltersChange: (filters: GradeFilters) => void
+}) {
+  const { course: courseFilter, result: resultFilter, from: fromFilter, to: toFilter } = filters
+  const changeFilter = (change: Partial<GradeFilters>) => onFiltersChange({ ...filters, ...change })
+  const filtersGrades = Boolean(resultFilter || fromFilter || toFilter)
+  const visibleGrades = grades.filter((grade) => matchesGradeFilters(grade, filters))
+  const hasUnassigned = grades.some((grade) => grade.course_id === null)
+  // Courses without grades stay visible unless a filter looks for specific grades.
+  const groups = [...courses, null]
+    .filter((course) => !courseFilter || (course?.id ?? 'none') === courseFilter)
+    .map((course) => ({ course, grades: visibleGrades.filter((grade) => grade.course_id === (course?.id ?? null)) }))
+    .filter((group) => group.grades.length > 0 || (group.course && !filtersGrades))
+
+  return (
+    <section className="dashboard grades-page">
+      <div className="dashboard-heading">
+        <h1>Grades</h1>
+        <div className="hours-actions">
+          <button className="secondary-button" onClick={onAddCourse} type="button">Add course</button>
+          <button className="add-shortcut-button" disabled={loading} onClick={() => onAdd()} type="button">
+            <Icon name="plus" size={17} /> Add grade
+          </button>
+        </div>
+      </div>
+      <div className="hours-filter grades-filters">
+        <label>
+          Course
+          <select onChange={(event) => changeFilter({ course: event.target.value })} value={courseFilter}>
+            <option value="">Any</option>
+            {courses.map((course) => (
+              <option key={course.id} value={course.id}>{course.name}</option>
+            ))}
+            {hasUnassigned && <option value="none">No course</option>}
+          </select>
+        </label>
+        <label>
+          Result
+          <select onChange={(event) => changeFilter({ result: event.target.value })} value={resultFilter}>
+            <option value="">Any</option>
+            <option value="passed">Passed</option>
+            <option value="failed">Failed</option>
+            <option value="none">No grade</option>
+          </select>
+        </label>
+        <label>
+          From
+          <input onChange={(event) => changeFilter({ from: event.target.value })} type="date" value={fromFilter} />
+        </label>
+        <label>
+          To
+          <input onChange={(event) => changeFilter({ to: event.target.value })} type="date" value={toFilter} />
+        </label>
+        {(courseFilter || filtersGrades) && (
+          <button
+            className="text-action"
+            onClick={() => onFiltersChange(NO_GRADE_FILTERS)}
+            type="button"
+          >
+            Clear
+          </button>
+        )}
+      </div>
+      {error && <p className="global-error" role="alert">{error}</p>}
+      {loading ? (
+        <div className="shortcuts-message">Loading your grades…</div>
+      ) : groups.length === 0 ? (!error && (courses.length === 0 && grades.length === 0 ? (
+        <div className="empty-shortcuts">
+          <span className="empty-shortcuts-icon"><Icon name="grade" size={22} /></span>
+          <h2>No grades yet</h2>
+        </div>
+      ) : (
+        <div className="shortcuts-message">No grades found.</div>
+      ))) : groups.map(({ course, grades: courseGrades }) => (
+        <section aria-label={course?.name ?? 'No course'} className="grade-group" key={course?.id ?? 'none'}>
+          <div className="grade-group-heading">
+            {course && <span className="course-event-color" style={{ backgroundColor: course.color }} />}
+            <h2>{course?.name ?? 'No course'}</h2>
+            {course && (
+              <>
+                <button aria-label={`Edit course ${course.name}`} className="calendar-item-button" onClick={() => onEditCourse(course)} title="Edit course" type="button">
+                  <Icon name="edit" size={15} />
+                </button>
+                <button aria-label={`Add grade to ${course.name}`} className="calendar-item-button" onClick={() => onAdd(course.id)} title="Add grade" type="button">
+                  <Icon name="plus" size={16} />
+                </button>
+              </>
+            )}
+          </div>
+          {courseGrades.length === 0 ? <p className="grade-group-empty">No grades yet</p> : (
+            <ul className="hours-list">
+              {courseGrades.map((grade) => (
+                <li className="hours-entry" key={grade.id}>
+                  <div className="hours-entry-copy">
+                    <strong className="grade-name">{gradeTitle(grade)}</strong>
+                    {gradeDetails(grade) && <span>{gradeDetails(grade)}</span>}
+                  </div>
+                  {grade.grade === null ? (
+                    <button aria-label={`Set grade for ${gradeTitle(grade)}`} className="hours-end-button" onClick={() => onEdit(grade)} type="button">
+                      Set grade
+                    </button>
+                  ) : (
+                    <span className="hours-entry-duration">{formatGrade(grade.grade)}</span>
+                  )}
+                  <button aria-label={`Edit ${gradeTitle(grade)}`} className="calendar-item-button" onClick={() => onEdit(grade)} title="Edit" type="button">
+                    <Icon name="edit" size={15} />
+                  </button>
+                  <button
+                    aria-label={`Delete ${gradeTitle(grade)}`}
+                    className="calendar-item-button calendar-item-delete"
+                    onClick={() => onDelete(grade)}
+                    title="Delete"
+                    type="button"
+                  >
+                    <Icon name="trash" size={15} />
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
+      ))}
     </section>
   )
 }
@@ -992,7 +1900,13 @@ function App() {
   const [submitting, setSubmitting] = useState(false)
   const [shortcuts, setShortcuts] = useState<Shortcut[]>([])
   const [courses, setCourses] = useState<Course[]>([])
+  const [deletion, setDeletion] = useState<Deletion | null>(null)
   const [coursesLoading, setCoursesLoading] = useState(true)
+  const [grades, setGrades] = useState<Grade[]>([])
+  const [gradesLoading, setGradesLoading] = useState(true)
+  const [gradesError, setGradesError] = useState('')
+  const [gradeFilters, setGradeFilters] = useState(NO_GRADE_FILTERS)
+  const [gradeEditor, setGradeEditor] = useState<GradeEditorState | null>(null)
   const [courseError, setCourseError] = useState('')
   const [courseEditorOpen, setCourseEditorOpen] = useState(false)
   const [editingCourseId, setEditingCourseId] = useState<string | null>(null)
@@ -1068,7 +1982,7 @@ function App() {
         setUser(currentUser ?? null)
         cacheUser(currentUser ?? null)
         const destination = currentUser
-          ? ['/', '/notes', '/calendar', '/hours', '/notifications', '/courses'].includes(window.location.pathname)
+          ? ['/', '/notes', '/calendar', '/hours', '/hours/goals', '/grades', '/notifications', '/courses'].includes(window.location.pathname)
             || window.location.pathname.startsWith('/courses/')
             ? window.location.pathname
             : '/'
@@ -1185,6 +2099,29 @@ function App() {
       window.removeEventListener('popstate', handlePopState)
     }
   }, [])
+
+  const userId = user?.id
+  useEffect(() => {
+    if (!authChecked || !userId) return
+    let active = true
+    gradesRequest()
+      .then((result) => {
+        if (active) setGrades(result.grades ?? [])
+      })
+      .catch((requestError: unknown) => {
+        if (active) setGradesError(requestError instanceof Error ? requestError.message : 'Could not load grades.')
+      })
+      .finally(() => {
+        if (active) setGradesLoading(false)
+      })
+    return () => {
+      active = false
+      setGrades([])
+      setGradesError('')
+      setGradesLoading(true)
+      setGradeEditor(null)
+    }
+  }, [authChecked, userId])
 
   async function submitAuth(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -1327,6 +2264,7 @@ function App() {
         ...current.filter((course) => course.id !== savedCourse.id),
         savedCourse,
       ].sort((a, b) => a.name.localeCompare(b.name)))
+      if (!editingCourseId) setGradeFilters(NO_GRADE_FILTERS)
       setCourseEditorOpen(false)
     } catch (requestError) {
       setCourseError(requestError instanceof Error ? requestError.message : 'Could not save the course.')
@@ -1335,8 +2273,47 @@ function App() {
     }
   }
 
+  function openGradeEditor(grade?: Grade, courseId = selectedCourseForItems) {
+    setGradeEditor({ grade: grade ?? null, courseId: (grade ? grade.course_id : courseId) ?? '' })
+  }
+
+  async function createCourse(name: string): Promise<Course> {
+    const { course } = await coursesRequest('', {
+      method: 'POST',
+      body: { name, color: COURSE_COLORS[courses.length % COURSE_COLORS.length].value },
+    })
+    if (!course) throw new Error('The server did not return the saved course.')
+    setCourses((current) => [...current, course].sort((a, b) => a.name.localeCompare(b.name)))
+    return course
+  }
+
+  function saveGrade(grade: Grade) {
+    if (!matchesGradeFilters(grade, gradeFilters)) setGradeFilters(NO_GRADE_FILTERS)
+    setGrades((current) => [...current.filter((item) => item.id !== grade.id), grade].sort((a, b) =>
+      (a.grade_date ?? '9999').localeCompare(b.grade_date ?? '9999') || a.id.localeCompare(b.id),
+    ))
+    setGradeEditor(null)
+  }
+
+  async function removeGrade(grade: Grade) {
+    setGradesError('')
+    try {
+      await gradesRequest(`/${encodeURIComponent(grade.id)}`, { method: 'DELETE' })
+      setGrades((current) => current.filter((item) => item.id !== grade.id))
+    } catch (requestError) {
+      setGradesError(requestError instanceof Error ? requestError.message : 'Could not delete the grade.')
+    }
+  }
+
+  function confirmCourseDeletion(course: Course) {
+    setDeletion({
+      title: `Delete ${course.name}?`,
+      detail: 'Its notes, websites, calendar items, and grades will be kept.',
+      onDelete: () => void removeCourse(course),
+    })
+  }
+
   async function removeCourse(course: Course) {
-    if (!window.confirm(`Delete "${course.name}"? Its notes, shortcuts, and calendar items will be kept without a course.`)) return
     setCourseError('')
     try {
       await coursesRequest(`/${encodeURIComponent(course.id)}`, { method: 'DELETE' })
@@ -1350,6 +2327,10 @@ function App() {
       setCalendarEvents((current) => current.map((item) =>
         item.course_id === course.id ? { ...item, course_id: null } : item,
       ))
+      setGrades((current) => current.map((item) =>
+        item.course_id === course.id ? { ...item, course_id: null } : item,
+      ))
+      setGradeFilters((current) => current.course === course.id ? NO_GRADE_FILTERS : current)
       if (selectedCourseId === course.id) {
         setSelectedCourseId(null)
         if (window.location.pathname !== '/courses') {
@@ -1565,7 +2546,9 @@ function App() {
       : page === 'courses' ? '/courses'
       : page === 'notes' ? '/notes'
         : page === 'calendar' ? '/calendar'
-          : page === 'hours' ? '/hours' : '/notifications'
+          : page === 'hours' ? '/hours'
+          : page === 'goals' ? '/hours/goals'
+          : page === 'grades' ? '/grades' : '/notifications'
     if (window.location.pathname !== path) {
       window.history.pushState(null, '', path)
     }
@@ -1687,7 +2670,9 @@ function App() {
   const courseNotes = viewingAllMaterials ? notes : notes.filter((note) => note.course_id === visibleCourseId)
   const courseShortcuts = viewingAllMaterials ? shortcuts : shortcuts.filter((shortcut) => shortcut.course_id === visibleCourseId)
   const courseCalendarEvents = viewingAllMaterials ? calendarEvents : calendarEvents.filter((event) => event.course_id === visibleCourseId)
+  const courseGrades = viewingAllMaterials ? grades : grades.filter((grade) => grade.course_id === visibleCourseId)
   const unassignedCount = [
+    grades.filter((item) => item.course_id === null).length,
     shortcuts.filter((item) => item.course_id === null).length,
     notes.filter((item) => item.course_id === null).length,
     calendarEvents.filter((item) => item.course_id === null).length,
@@ -1815,13 +2800,23 @@ function App() {
           </button>
           <button
             aria-label="Hours"
-            aria-current={activePage === 'hours' ? 'page' : undefined}
-            className={`sidebar-nav-item ${activePage === 'hours' ? 'sidebar-nav-item-active' : ''}`}
+            aria-current={activePage === 'hours' || activePage === 'goals' ? 'page' : undefined}
+            className={`sidebar-nav-item ${activePage === 'hours' || activePage === 'goals' ? 'sidebar-nav-item-active' : ''}`}
             onClick={() => navigateTo('hours')}
             type="button"
           >
             <Icon name="clock" size={17} />
             <span>Hours</span>
+          </button>
+          <button
+            aria-label="Grades"
+            aria-current={activePage === 'grades' ? 'page' : undefined}
+            className={`sidebar-nav-item ${activePage === 'grades' ? 'sidebar-nav-item-active' : ''}`}
+            onClick={() => navigateTo('grades')}
+            type="button"
+          >
+            <Icon name="grade" size={17} />
+            <span>Grades</span>
           </button>
         </nav>
       </aside>
@@ -1834,6 +2829,8 @@ function App() {
                 : activePage === 'courses' ? (viewingAllMaterials ? 'All materials' : viewingUnassigned ? 'Unassigned materials' : selectedCourse?.name ?? 'Courses')
                 : activePage === 'calendar' ? 'Calendar'
                   : activePage === 'hours' ? 'Hours'
+                  : activePage === 'goals' ? 'Goals'
+                  : activePage === 'grades' ? 'Grades'
                   : activePage === 'notifications' ? 'Notifications' : 'Overview'}
             </strong>
           </div>
@@ -1941,7 +2938,7 @@ function App() {
                         <button className="text-action" onClick={() => openCourseEditor(selectedCourse)} type="button">
                           <Icon name="edit" size={15} /> Edit course
                         </button>
-                        <button className="text-action course-delete-action" onClick={() => void removeCourse(selectedCourse)} type="button">
+                        <button className="text-action course-delete-action" onClick={() => confirmCourseDeletion(selectedCourse)} type="button">
                           <Icon name="trash" size={15} /> Delete
                         </button>
                       </>
@@ -1964,6 +2961,9 @@ function App() {
                     </button>
                     <button className="course-add-material-button" onClick={() => openCalendarEditor()} type="button">
                       <Icon name="calendar" size={16} /> Add calendar item
+                    </button>
+                    <button className="course-add-material-button" onClick={() => openGradeEditor()} type="button">
+                      <Icon name="grade" size={16} /> Add grade
                     </button>
                   </div>
                 </section>
@@ -2026,6 +3026,20 @@ function App() {
                         </div>
                       )}
                     </section>
+                    <section className="course-material-section">
+                      <h2>Grades <span>{courseGrades.length}</span></h2>
+                      {gradesError ? <p role="alert">{gradesError}</p> : courseGrades.length === 0 ? <p>No grades in this course.</p> : (
+                        <div className="course-material-list">
+                          {courseGrades.map((grade) => (
+                            <button className="course-material-item" key={grade.id} onClick={() => openGradeEditor(grade)} type="button">
+                              <Icon name="grade" size={17} />
+                              <span><strong>{gradeTitle(grade)}</strong><small>{gradeDetails(grade)}</small></span>
+                              <strong className="course-grade-value">{grade.grade === null ? '–' : formatGrade(grade.grade)}</strong>
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                    </section>
                   </div>
                 )}
               </>
@@ -2053,6 +3067,9 @@ function App() {
                     <button className="course-add-material-button" onClick={() => openCalendarEditor()} type="button">
                       <Icon name="calendar" size={16} /> Add calendar item
                     </button>
+                    <button className="course-add-material-button" onClick={() => openGradeEditor()} type="button">
+                      <Icon name="grade" size={16} /> Add grade
+                    </button>
                   </div>
                 </section>
                 {coursesLoading ? (
@@ -2062,10 +3079,11 @@ function App() {
                     <button className="course-card unassigned-course-card" onClick={openAllMaterials} type="button">
                       <span className="course-card-color" />
                       <strong>All materials</strong>
-                      <small>{shortcuts.length + notes.length + calendarEvents.length} items</small>
+                      <small>{shortcuts.length + notes.length + calendarEvents.length + grades.length} items</small>
                     </button>
                     {courses.map((course) => {
                       const count = [
+                        grades.filter((item) => item.course_id === course.id).length,
                         shortcuts.filter((item) => item.course_id === course.id).length,
                         notes.filter((item) => item.course_id === course.id).length,
                         calendarEvents.filter((item) => item.course_id === course.id).length,
@@ -2080,7 +3098,7 @@ function App() {
                           <button aria-label={`Edit ${course.name}`} className="course-card-action" onClick={() => openCourseEditor(course)} type="button">
                             <Icon name="edit" size={15} />
                           </button>
-                          <button aria-label={`Delete ${course.name}`} className="course-card-action course-card-delete" onClick={() => void removeCourse(course)} type="button">
+                          <button aria-label={`Delete ${course.name}`} className="course-card-action course-card-delete" onClick={() => confirmCourseDeletion(course)} type="button">
                             <Icon name="trash" size={15} />
                           </button>
                         </article>
@@ -2257,8 +3275,25 @@ function App() {
               )}
             </section>
           </section>
-        ) : activePage === 'hours' ? (
-          <HoursPage />
+        ) : activePage === 'grades' ? (
+          <GradesPage
+            courses={courses}
+            error={gradesError}
+            filters={gradeFilters}
+            grades={grades}
+            loading={gradesLoading || coursesLoading}
+            onAddCourse={() => openCourseEditor()}
+            onDelete={(grade) => setDeletion({
+              title: `Delete ${gradeTitle(grade)}?`,
+              onDelete: () => void removeGrade(grade),
+            })}
+            onAdd={(courseId) => openGradeEditor(undefined, courseId)}
+            onEdit={openGradeEditor}
+            onEditCourse={openCourseEditor}
+            onFiltersChange={setGradeFilters}
+          />
+        ) : activePage === 'hours' || activePage === 'goals' ? (
+          <HoursPage courses={courses} onEditCourse={openCourseEditor} onNavigate={navigateTo} page={activePage} />
         ) : activePage === 'notes' ? (
           <section className="dashboard notes-page">
             <div className="dashboard-heading">
@@ -2901,6 +3936,16 @@ function App() {
           </section>
         </div>
       )}
+      {gradeEditor && (
+        <GradeEditor
+          courses={courses}
+          initial={gradeEditor}
+          onAddCourse={createCourse}
+          onClose={() => setGradeEditor(null)}
+          onSaved={saveGrade}
+        />
+      )}
+      {deletion && <DeleteDialog deletion={deletion} onClose={() => setDeletion(null)} />}
     </div>
   )
 }

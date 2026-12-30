@@ -60,7 +60,16 @@ All endpoints are served under `/api`. Successful account creation and login set
 | `DELETE` | `/api/tasks/{id}` | Remove a task owned by the signed-in user |
 | `GET` | `/api/time-topics` | List the signed-in user's time topics |
 | `POST` | `/api/time-topics` | Add a topic with `{ "name" }` |
-| `DELETE` | `/api/time-topics/{id}` | Delete a topic; its time entries are kept without a topic |
+| `PUT` | `/api/time-topics/{id}` | Rename a topic; topics with a `course_id` belong to a course and are renamed and removed through it |
+| `DELETE` | `/api/time-topics/{id}` | Delete a topic and its goals; its time entries are kept without a topic |
+| `GET` | `/api/time-goals` | List goals, each with its `versions` ordered by `from_date` (the last one is current) |
+| `POST` | `/api/time-goals` | Add a goal with `{ "topic_id", "period", "minutes", "from_date" }`; `period` is `total`, `daily`, `weekly`, or `monthly`, and a `null` topic covers all topics |
+| `PUT` | `/api/time-goals/{id}` | Save a new version from `from_date`, replacing versions that start on or after it |
+| `DELETE` | `/api/time-goals/{id}` | Delete a goal and its history |
+| `GET` | `/api/grades` | List grades by date |
+| `POST` | `/api/grades` | Add a grade with `{ "course_id", "name", "grade", "grade_date" }`; `grade` is in hundredths of a point out of 20 (`1450` is 14.5), `name` may be empty, and the others may be `null` |
+| `PUT` | `/api/grades/{id}` | Replace a grade |
+| `DELETE` | `/api/grades/{id}` | Delete a grade |
 | `GET` | `/api/time-entries` | List the signed-in user's time entries, newest first |
 | `POST` | `/api/time-entries` | Add a time entry with `{ "started_at", "ended_at", "topic_id" }`; times are in Unix seconds, and `ended_at` and `topic_id` may be `null` |
 | `PUT` | `/api/time-entries/{id}` | Replace a time entry's start, end, and topic |
