@@ -75,7 +75,7 @@ All endpoints are served under `/api`. Successful account creation and login set
 | `PUT` | `/api/time-entries/{id}` | Replace a time entry's start, end, and topic |
 | `DELETE` | `/api/time-entries/{id}` | Delete a time entry owned by the signed-in user |
 | `GET` | `/api/calendar/events` | List the signed-in user's calendar events and classes |
-| `POST` | `/api/calendar/events` | Create a one-day event or weekly class with title, description, color, schedule, and reminder settings |
+| `POST` | `/api/calendar/events` | Create a one-day event or weekly class with title, description, color (`#rrggbb`), schedule, and reminder settings |
 | `PUT` | `/api/calendar/events/{id}` | Update a calendar item owned by the signed-in user |
 | `DELETE` | `/api/calendar/events/{id}` | Delete a calendar item owned by the signed-in user |
 | `GET` | `/api/integrations/university/token` | Return whether this user has a saved token and whether encrypted token storage is enabled |

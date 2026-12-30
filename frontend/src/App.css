@@ -1170,7 +1170,8 @@
   padding: 0;
 }
 
-.hours-page .dashboard-heading {
+.hours-page .dashboard-heading,
+.grades-page .dashboard-heading {
   margin-bottom: 22px;
 }
 
@@ -1386,27 +1387,19 @@ html:has(.hours-page) {
     padding: 0 8px;
   }
 
-  .goals-filters,
-  .grades-filters {
+  .goals-filters {
     display: grid;
     grid-template-columns: 1fr 1fr;
   }
 
-  .grades-filters input {
-    min-width: 0;
-    width: 100%;
-  }
-
-  .goals-filters label,
-  .grades-filters label {
+  .goals-filters label {
     align-items: stretch;
     flex-direction: column;
     gap: 5px;
     min-width: 0;
   }
 
-  .goals-filters .text-action,
-  .grades-filters .text-action {
+  .goals-filters .text-action {
     align-self: end;
     height: 34px;
     justify-self: start;
@@ -1550,6 +1543,44 @@ html:has(.hours-page) {
 
 .hours-end-button:hover {
   background: #352e4f;
+}
+
+.filter-menu {
+  position: relative;
+}
+
+.filter-menu-panel {
+  background: #1b1b24;
+  border: 1px solid #3b3552;
+  border-radius: 9px;
+  box-shadow: 0 12px 30px #0009;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  left: 0;
+  margin: 0;
+  padding: 14px;
+  position: absolute;
+  top: calc(100% + 8px);
+  width: 220px;
+  z-index: 2;
+}
+
+.filter-menu-panel label {
+  align-items: stretch;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+}
+
+.filter-menu-panel input,
+.filter-menu-panel select {
+  max-width: none;
+  min-width: 0;
+  width: 100%;
+}
+
+.filter-menu-panel .text-action {
+  justify-self: start;
 }
 
 .grade-group + .grade-group {
@@ -1761,41 +1792,35 @@ html:has(.hours-page) {
   min-width: 0;
 }
 
-.calendar-weekday-picker,
-.calendar-color-picker {
+.calendar-weekday-picker {
   border: 0;
   margin: 0;
   padding: 0;
 }
 
-.calendar-weekday-picker legend,
-.calendar-color-picker legend {
+.calendar-weekday-picker legend {
   color: #c6c4cf;
   font-size: 11px;
   margin-bottom: 8px;
 }
 
-.calendar-weekday-picker > div,
-.calendar-color-picker > div {
+.calendar-weekday-picker > div {
   display: flex;
   flex-wrap: wrap;
   gap: 7px;
 }
 
-.calendar-weekday-picker label,
-.calendar-color-picker label {
+.calendar-weekday-picker label {
   cursor: pointer;
   position: relative;
 }
 
-.calendar-editor-form .calendar-weekday-picker label,
-.calendar-editor-form .calendar-color-picker label {
+.calendar-editor-form .calendar-weekday-picker label {
   display: block;
   margin: 0;
 }
 
-.calendar-weekday-picker input,
-.calendar-color-picker input {
+.calendar-weekday-picker input {
   opacity: 0;
   position: absolute;
 }
@@ -1819,22 +1844,147 @@ html:has(.hours-page) {
   color: #d4c5ff;
 }
 
-.calendar-weekday-picker input:focus-visible + span,
-.calendar-color-picker input:focus-visible + span {
+.calendar-weekday-picker input:focus-visible + span {
   box-shadow: 0 0 0 3px #8e75ed36;
 }
 
-.calendar-color-picker label > span {
-  border: 2px solid transparent;
-  border-radius: 50%;
-  display: block;
-  height: 22px;
-  width: 22px;
+/* The arrow points down when closed and up when open. */
+.dropdown-button {
+  align-items: center;
+  display: inline-flex;
+  gap: 8px;
+  justify-content: center;
 }
 
-.calendar-color-picker input:checked + span {
-  border-color: #f0eaff;
-  box-shadow: 0 0 0 2px #8c75c1;
+.dropdown-button > svg {
+  flex: 0 0 auto;
+  transform: rotate(90deg);
+  transition: transform 0.15s;
+}
+
+.dropdown-button[aria-expanded="true"] > svg {
+  transform: rotate(-90deg);
+}
+
+.color-picker {
+  color: #c6c4cf;
+  display: grid;
+  font-size: 11px;
+  gap: 7px;
+  position: relative;
+}
+
+.color-picker-button {
+  background: #121319;
+  border: 1px solid #34353f;
+  border-radius: 7px;
+  color: #f0eff5;
+  cursor: pointer;
+  font: inherit;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  height: 40px;
+  justify-content: flex-start;
+  padding: 0 11px;
+}
+
+.color-picker-button:hover,
+.color-picker-button[aria-expanded="true"] {
+  border-color: #9c83e7;
+}
+
+.color-picker-button > span:first-child {
+  border-radius: 50%;
+  height: 20px;
+  width: 20px;
+}
+
+.color-picker-button > svg {
+  color: #9294a1;
+  margin-left: auto;
+}
+
+/* Opens upwards because the color is the last field of its forms. */
+.color-picker-panel {
+  background: #1b1b24;
+  border: 1px solid #3b3552;
+  border-radius: 9px;
+  bottom: 48px;
+  box-shadow: 0 12px 30px #0009;
+  display: grid;
+  gap: 12px;
+  left: 0;
+  padding: 14px;
+  position: absolute;
+  width: 200px;
+  z-index: 2;
+}
+
+.color-wheel {
+  background:
+    radial-gradient(closest-side, #fff, #fff0),
+    conic-gradient(#f00, #ff0, #0f0, #0ff, #00f, #f0f, #f00);
+  border-radius: 50%;
+  cursor: crosshair;
+  height: 150px;
+  justify-self: center;
+  position: relative;
+  touch-action: none;
+  width: 150px;
+}
+
+.color-wheel-shade {
+  background: #000;
+  border-radius: 50%;
+  inset: 0;
+  pointer-events: none;
+  position: absolute;
+}
+
+.color-wheel-handle {
+  border: 2px solid #fff;
+  border-radius: 50%;
+  box-shadow: 0 0 0 1px #0009;
+  height: 16px;
+  pointer-events: none;
+  position: absolute;
+  transform: translate(-50%, -50%);
+  width: 16px;
+}
+
+.auth-form .color-picker-panel input.color-brightness[type="range"] {
+  appearance: none;
+  border: 0;
+  border-radius: 6px;
+  cursor: pointer;
+  height: 12px;
+  min-height: 0;
+  padding: 0;
+  width: 100%;
+}
+
+.auth-form .color-picker-panel input {
+  min-width: 0;
+  width: 100%;
+}
+
+.color-brightness::-webkit-slider-thumb {
+  appearance: none;
+  background: #fff;
+  border: 0;
+  border-radius: 50%;
+  box-shadow: 0 0 0 1px #0009;
+  height: 16px;
+  width: 16px;
+}
+
+.color-brightness::-moz-range-thumb {
+  background: #fff;
+  border: 0;
+  border-radius: 50%;
+  box-shadow: 0 0 0 1px #0009;
+  height: 16px;
+  width: 16px;
 }
 
 .section-heading {

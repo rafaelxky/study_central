@@ -38,10 +38,6 @@ const SESSION_SECONDS: i64 = 60 * 60 * 24 * 7;
 const MAX_FAVICON_BYTES: usize = 64 * 1024;
 const MAX_WEBSITE_HTML_BYTES: usize = 512 * 1024;
 const MAX_UNIVERSITY_TOKEN_BYTES: usize = 16 * 1024;
-const COURSE_COLORS: [&str; 6] = [
-    "#bda7f5", "#f2a6a0", "#f2c879", "#83c9ad", "#83b8e8", "#d99bc8",
-];
-
 #[derive(Clone)]
 struct AppState {
     pool: SqlitePool,
@@ -940,10 +936,10 @@ fn validate_course_fields<'a>(
             "Course name must be between 1 and 64 characters.",
         ));
     }
-    if !COURSE_COLORS.contains(&color) {
+    if !valid_color(color) {
         return Err(ApiError::new(
             StatusCode::BAD_REQUEST,
-            "Choose a supported course color.",
+            "Enter a valid course color.",
         ));
     }
     Ok((name, color))
@@ -2530,13 +2526,10 @@ fn validate_calendar_event(
             "Calendar description must be 4,000 characters or fewer.",
         ));
     }
-    if !matches!(
-        request.color.as_str(),
-        "#bda7f5" | "#f2a6a0" | "#f2c879" | "#83c9ad" | "#83b8e8" | "#d99bc8"
-    ) {
+    if !valid_color(&request.color) {
         return Err(ApiError::new(
             StatusCode::BAD_REQUEST,
-            "Choose a supported calendar color.",
+            "Enter a valid calendar color.",
         ));
     }
     if !matches!(request.event_type.as_str(), "event" | "class") {
@@ -2650,6 +2643,12 @@ fn normalize_calendar_time(time: Option<String>) -> Result<Option<String>, ApiEr
         ));
     }
     Ok(Some(time))
+}
+
+fn valid_color(color: &str) -> bool {
+    color.len() == 7
+        && color.starts_with('#')
+        && color.bytes().skip(1).all(|byte| byte.is_ascii_hexdigit())
 }
 
 fn valid_calendar_date(date: &str) -> bool {

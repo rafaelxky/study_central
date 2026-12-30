@@ -26,6 +26,7 @@ Rules for everything shown on the site. Read this before changing the interface.
 - Fill in the obvious default, such as today or the current time. Optional fields start empty, even when the list behind the form is filtered.
 - Ask only for what is essential, and mark as few fields as possible as required.
 - To choose from a list that grows, such as courses, let the user type to find it and add a missing one in place (`CourseField`).
+- New items get a random color from `randomColor`; `ColorPicker` changes it with a color wheel or an RGB value. No control may keep the browser's default look.
 - Editing uses the same form as creating, with every field changeable.
 - Show errors inside the form with `.auth-error` and `role="alert"`, and keep what the user typed.
 
@@ -38,7 +39,7 @@ Rules for everything shown on the site. Read this before changing the interface.
 ## Lists
 
 - Show the main information first, then the value, then edit and delete as icon buttons with an `aria-label` and a `title`.
-- Filters sit above the list, and totals follow the filters. Show them directly in one row, never behind a menu, and keep them visible when the list is empty.
+- Filters sit above the list, and totals follow the filters. Show up to three directly in one row; put four or more in a `FilterMenu`, which floats over the list without moving it, stacks the filters in one column, and shows how many are active. Keep them available when the list is empty.
 - Related subpages share one sidebar item and switch with large bordered buttons (`.subpage-buttons`), each with its own URL. The title, actions, and tabs must not move when switching; put content that only one subpage has below the tabs.
 - Never leave a newly saved item hidden by a filter.
 
@@ -52,6 +53,7 @@ Page-level actions are always one of these types, never bare text. Use these cla
 | Secondary | Other actions of the page | "Topics" | `#1b1b24` background, `#bda7f5` border and text | `.secondary-button` |
 | Subpage | Switching between subpages | "Entries", "Goals" | `#1b1b24` background, `#34353f` border, `#c6c4cf` text; the open one has `#29243d` background, `#9c83e7` border, `#d3c4ff` text | `.subpage-buttons button` |
 
+- Every button that opens a dropdown, such as **Filters**, has an arrow at the end that points down when closed and rotates up when open (`.dropdown-button` with the `chevron` icon and `aria-expanded`).
 - All three are 42px high and share one row: subpage buttons on the left, then secondary and primary on the right, with primary last.
 
 ## Look

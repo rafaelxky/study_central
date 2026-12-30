@@ -4,22 +4,6 @@ const MAX_UNIVERSITY_TOKEN_BYTES = 16 * 1024;
 const PASSWORD_ITERATIONS = 50_000;
 const MAX_GOAL_MINUTES = { total: 6_000_000, daily: 1_440, weekly: 10_080, monthly: 44_640 };
 const MAX_TIMESTAMP = 253_402_300_799; // 9999-12-31T23:59:59Z
-const CALENDAR_COLORS = new Set([
-  "#bda7f5",
-  "#f2a6a0",
-  "#f2c879",
-  "#83c9ad",
-  "#83b8e8",
-  "#d99bc8",
-]);
-const COURSE_COLORS = new Set([
-  "#bda7f5",
-  "#f2a6a0",
-  "#f2c879",
-  "#83c9ad",
-  "#83b8e8",
-  "#d99bc8",
-]);
 
 class ApiError extends Error {
   constructor(status, message) {
@@ -166,6 +150,10 @@ async function createSession(db, userId) {
     "INSERT INTO sessions (token_hash, user_id, expires_at) VALUES (?, ?, ?)",
   ).bind(await sha256Hex(token), userId, expiresAt).run();
   return token;
+}
+
+function isColor(value) {
+  return typeof value === "string" && /^#[0-9a-f]{6}$/i.test(value);
 }
 
 function characterCount(value) {
@@ -377,7 +365,7 @@ function validateCourse(body) {
   if (!name || characterCount(name) > 64 || /\p{Cc}/u.test(name)) {
     fail(400, "Course name must be between 1 and 64 characters.");
   }
-  if (!COURSE_COLORS.has(body.color)) fail(400, "Choose a supported course color.");
+  if (!isColor(body.color)) fail(400, "Enter a valid course color.");
   return { name, color: body.color };
 }
 
@@ -851,7 +839,7 @@ function validateCalendarEvent(body) {
   if (characterCount(description) > 4000) {
     fail(400, "Calendar description must be 4,000 characters or fewer.");
   }
-  if (!CALENDAR_COLORS.has(body.color)) fail(400, "Choose a supported calendar color.");
+  if (!isColor(body.color)) fail(400, "Enter a valid calendar color.");
   if (!["event", "class"].includes(body.event_type)) {
     fail(400, "Calendar item type must be event or class.");
   }

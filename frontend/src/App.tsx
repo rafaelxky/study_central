@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react'
 import './App.css'
+import { formatRgb, hexToHsv, hsvToHex, parseColor, randomColor } from './colors.ts'
 import { localDateString, parseLocalDate, shiftDate } from './dates.ts'
 import {
   currentVersion,
@@ -209,15 +210,6 @@ type UniversityTokenStatus = {
 }
 
 const CACHED_USER_KEY = 'studyspace.cached-user'
-const CALENDAR_COLORS = [
-  { value: '#bda7f5', label: 'Lavender' },
-  { value: '#f2a6a0', label: 'Coral' },
-  { value: '#f2c879', label: 'Amber' },
-  { value: '#83c9ad', label: 'Mint' },
-  { value: '#83b8e8', label: 'Blue' },
-  { value: '#d99bc8', label: 'Pink' },
-]
-const COURSE_COLORS = CALENDAR_COLORS
 const GOAL_PERIODS: { value: GoalPeriod; label: string }[] = [
   { value: 'total', label: 'Total' },
   { value: 'daily', label: 'Daily' },
@@ -305,7 +297,7 @@ function makeCalendarDraft(date: string): CalendarEventDraft {
   return {
     title: '',
     description: '',
-    color: CALENDAR_COLORS[0].value,
+    color: randomColor(),
     event_type: 'event',
     schedule: 'once',
     event_date: date,
@@ -490,6 +482,152 @@ function DeleteDialog({ deletion, onClose }: { deletion: Deletion; onClose: () =
           </button>
         </div>
       </section>
+    </div>
+  )
+}
+
+// Closes a floating panel when the user clicks anywhere else.
+function useCloseOutside(open: boolean, close: () => void) {
+  const containerRef = useRef<HTMLDivElement>(null)
+  const closeRef = useRef(close)
+  useEffect(() => {
+    closeRef.current = close
+  })
+  useEffect(() => {
+    if (!open) return
+    function handleMouseDown(event: MouseEvent) {
+      if (event.target instanceof Node && !containerRef.current?.contains(event.target)) closeRef.current()
+    }
+    document.addEventListener('mousedown', handleMouseDown)
+    return () => document.removeEventListener('mousedown', handleMouseDown)
+  }, [open])
+  return containerRef
+}
+
+function ColorPicker({ onChange, value }: { onChange: (color: string) => void; value: string }) {
+  const [open, setOpen] = useState(false)
+  const [wheel, setWheel] = useState(() => hexToHsv(value))
+  const [typed, setTyped] = useState<string | null>(null)
+  const containerRef = useCloseOutside(open, () => setOpen(false))
+  const buttonRef = useRef<HTMLButtonElement>(null)
+  // The wheel remembers hue and saturation that black, white, and gray would lose.
+  const hsv = hsvToHex(wheel) === value ? wheel : hexToHsv(value)
+
+  function pick(change: Partial<typeof hsv>) {
+    const next = { ...hsv, ...change }
+    setWheel(next)
+    setTyped(null)
+    onChange(hsvToHex(next))
+  }
+
+  function pickFromWheel(event: React.PointerEvent<HTMLDivElement>) {
+    const box = event.currentTarget.getBoundingClientRect()
+    const x = event.clientX - box.left - box.width / 2
+    const y = event.clientY - box.top - box.height / 2
+    pick({
+      hue: (Math.atan2(x, -y) * 180 / Math.PI + 360) % 360,
+      saturation: Math.min(1, Math.hypot(x, y) / (box.width / 2)),
+    })
+  }
+
+  function moveOnWheel(event: React.KeyboardEvent) {
+    const turn = event.key === 'ArrowRight' ? 5 : event.key === 'ArrowLeft' ? -5 : 0
+    const reach = event.key === 'ArrowUp' ? 0.05 : event.key === 'ArrowDown' ? -0.05 : 0
+    if (!turn && !reach) return
+    event.preventDefault()
+    pick({
+      hue: (hsv.hue + turn + 360) % 360,
+      saturation: Math.min(1, Math.max(0, hsv.saturation + reach)),
+    })
+  }
+
+  const angle = hsv.hue * Math.PI / 180
+  return (
+    <div
+      className="color-picker"
+      onKeyDown={(event) => {
+        if (event.key !== 'Escape' || !open) return
+        setOpen(false)
+        buttonRef.current?.focus()
+      }}
+      ref={containerRef}
+    >
+      <span id="color-picker-label">Color</span>
+      <button
+        aria-expanded={open}
+        aria-labelledby="color-picker-label color-picker-value"
+        className="color-picker-button dropdown-button"
+        onClick={() => setOpen((current) => !current)}
+        ref={buttonRef}
+        type="button"
+      >
+        <span style={{ backgroundColor: value }} />
+        <span id="color-picker-value">{formatRgb(value)}</span>
+        <Icon name="chevron" size={15} />
+      </button>
+      {open && (
+        <div className="color-picker-panel">
+          <div
+            aria-label="Color wheel"
+            aria-valuemax={360}
+            aria-valuemin={0}
+            aria-valuenow={Math.round(hsv.hue)}
+            aria-valuetext={formatRgb(value)}
+            className="color-wheel"
+            onKeyDown={moveOnWheel}
+            onPointerDown={(event) => {
+              event.currentTarget.setPointerCapture(event.pointerId)
+              pickFromWheel(event)
+            }}
+            onPointerMove={(event) => {
+              if (event.currentTarget.hasPointerCapture(event.pointerId)) pickFromWheel(event)
+            }}
+            role="slider"
+            tabIndex={0}
+          >
+            <span className="color-wheel-shade" style={{ opacity: 1 - hsv.value }} />
+            <span
+              className="color-wheel-handle"
+              style={{
+                backgroundColor: value,
+                left: `${50 + Math.sin(angle) * hsv.saturation * 50}%`,
+                top: `${50 - Math.cos(angle) * hsv.saturation * 50}%`,
+              }}
+            />
+          </div>
+          <label>
+            Brightness
+            <input
+              className="color-brightness"
+              max={100}
+              min={0}
+              onChange={(event) => pick({ value: Number(event.target.value) / 100 })}
+              style={{ background: `linear-gradient(to right, #000, ${hsvToHex({ ...hsv, value: 1 })})` }}
+              type="range"
+              value={Math.round(hsv.value * 100)}
+            />
+          </label>
+          <label>
+            RGB
+            <input
+              autoComplete="off"
+              onBlur={() => setTyped(null)}
+              onChange={(event) => {
+                setTyped(event.target.value)
+                const color = parseColor(event.target.value)
+                if (color) onChange(color)
+              }}
+              onKeyDown={(event) => {
+                if (event.key !== 'Enter') return
+                event.preventDefault()
+                setOpen(false)
+                buttonRef.current?.focus()
+              }}
+              value={typed ?? formatRgb(value)}
+            />
+          </label>
+        </div>
+      )}
     </div>
   )
 }
@@ -1721,6 +1859,38 @@ function GradeEditor({
   )
 }
 
+// Floats over the list, so opening it moves nothing.
+function FilterMenu({ active, children }: { active: number; children: React.ReactNode }) {
+  const [open, setOpen] = useState(false)
+  const menuRef = useCloseOutside(open, () => setOpen(false))
+  const buttonRef = useRef<HTMLButtonElement>(null)
+
+  return (
+    <div
+      className="filter-menu"
+      onKeyDown={(event) => {
+        if (event.key !== 'Escape' || !open) return
+        setOpen(false)
+        buttonRef.current?.focus()
+      }}
+      ref={menuRef}
+    >
+      <button
+        aria-controls="filter-menu-panel"
+        aria-expanded={open}
+        className="secondary-button dropdown-button"
+        onClick={() => setOpen((current) => !current)}
+        ref={buttonRef}
+        type="button"
+      >
+        Filters{active > 0 && ` (${active})`}
+        <Icon name="chevron" size={15} />
+      </button>
+      {open && <div className="hours-filter filter-menu-panel" id="filter-menu-panel">{children}</div>}
+    </div>
+  )
+}
+
 type GradeFilters = {
   course: string
   result: string
@@ -1747,6 +1917,7 @@ function GradesPage({
   onAdd,
   onAddCourse,
   onDelete,
+  onDeleteCourse,
   onEdit,
   onEditCourse,
   onFiltersChange,
@@ -1759,6 +1930,7 @@ function GradesPage({
   onAdd: (courseId?: string) => void
   onAddCourse: () => void
   onDelete: (grade: Grade) => void
+  onDeleteCourse: (course: Course) => void
   onEdit: (grade: Grade) => void
   onEditCourse: (course: Course) => void
   onFiltersChange: (filters: GradeFilters) => void
@@ -1778,50 +1950,52 @@ function GradesPage({
     <section className="dashboard grades-page">
       <div className="dashboard-heading">
         <h1>Grades</h1>
+      </div>
+      <div className="hours-bar">
+        <FilterMenu active={Object.values(filters).filter(Boolean).length}>
+          <label>
+            Course
+            <select onChange={(event) => changeFilter({ course: event.target.value })} value={courseFilter}>
+              <option value="">Any</option>
+              {courses.map((course) => (
+                <option key={course.id} value={course.id}>{course.name}</option>
+              ))}
+              {hasUnassigned && <option value="none">No course</option>}
+            </select>
+          </label>
+          <label>
+            Result
+            <select onChange={(event) => changeFilter({ result: event.target.value })} value={resultFilter}>
+              <option value="">Any</option>
+              <option value="passed">Passed</option>
+              <option value="failed">Failed</option>
+              <option value="none">No grade</option>
+            </select>
+          </label>
+          <label>
+            From
+            <input onChange={(event) => changeFilter({ from: event.target.value })} type="date" value={fromFilter} />
+          </label>
+          <label>
+            To
+            <input onChange={(event) => changeFilter({ to: event.target.value })} type="date" value={toFilter} />
+          </label>
+          {(courseFilter || filtersGrades) && (
+            <button
+              className="text-action"
+              onClick={() => onFiltersChange(NO_GRADE_FILTERS)}
+              type="button"
+            >
+              Clear
+            </button>
+          )}
+        </FilterMenu>
         <div className="hours-actions">
           <button className="secondary-button" onClick={onAddCourse} type="button">Add course</button>
           <button className="add-shortcut-button" disabled={loading} onClick={() => onAdd()} type="button">
             <Icon name="plus" size={17} /> Add grade
           </button>
         </div>
-      </div>
-      <div className="hours-filter grades-filters">
-        <label>
-          Course
-          <select onChange={(event) => changeFilter({ course: event.target.value })} value={courseFilter}>
-            <option value="">Any</option>
-            {courses.map((course) => (
-              <option key={course.id} value={course.id}>{course.name}</option>
-            ))}
-            {hasUnassigned && <option value="none">No course</option>}
-          </select>
-        </label>
-        <label>
-          Result
-          <select onChange={(event) => changeFilter({ result: event.target.value })} value={resultFilter}>
-            <option value="">Any</option>
-            <option value="passed">Passed</option>
-            <option value="failed">Failed</option>
-            <option value="none">No grade</option>
-          </select>
-        </label>
-        <label>
-          From
-          <input onChange={(event) => changeFilter({ from: event.target.value })} type="date" value={fromFilter} />
-        </label>
-        <label>
-          To
-          <input onChange={(event) => changeFilter({ to: event.target.value })} type="date" value={toFilter} />
-        </label>
-        {(courseFilter || filtersGrades) && (
-          <button
-            className="text-action"
-            onClick={() => onFiltersChange(NO_GRADE_FILTERS)}
-            type="button"
-          >
-            Clear
-          </button>
-        )}
       </div>
       {error && <p className="global-error" role="alert">{error}</p>}
       {loading ? (
@@ -1845,6 +2019,9 @@ function GradesPage({
                 </button>
                 <button aria-label={`Add grade to ${course.name}`} className="calendar-item-button" onClick={() => onAdd(course.id)} title="Add grade" type="button">
                   <Icon name="plus" size={16} />
+                </button>
+                <button aria-label={`Delete course ${course.name}`} className="calendar-item-button calendar-item-delete" onClick={() => onDeleteCourse(course)} title="Delete course" type="button">
+                  <Icon name="trash" size={15} />
                 </button>
               </>
             )}
@@ -1911,7 +2088,7 @@ function App() {
   const [courseEditorOpen, setCourseEditorOpen] = useState(false)
   const [editingCourseId, setEditingCourseId] = useState<string | null>(null)
   const [courseNameDraft, setCourseNameDraft] = useState('')
-  const [courseColorDraft, setCourseColorDraft] = useState(COURSE_COLORS[0].value)
+  const [courseColorDraft, setCourseColorDraft] = useState(randomColor)
   const [courseSaving, setCourseSaving] = useState(false)
   const [notes, setNotes] = useState<Note[]>([])
   const [noteCourseId, setNoteCourseId] = useState('')
@@ -2241,7 +2418,7 @@ function App() {
   function openCourseEditor(course?: Course) {
     setEditingCourseId(course?.id ?? null)
     setCourseNameDraft(course?.name ?? '')
-    setCourseColorDraft(course?.color ?? COURSE_COLORS[0].value)
+    setCourseColorDraft(course?.color ?? randomColor())
     setCourseError('')
     setCourseEditorOpen(true)
   }
@@ -2280,7 +2457,7 @@ function App() {
   async function createCourse(name: string): Promise<Course> {
     const { course } = await coursesRequest('', {
       method: 'POST',
-      body: { name, color: COURSE_COLORS[courses.length % COURSE_COLORS.length].value },
+      body: { name, color: randomColor() },
     })
     if (!course) throw new Error('The server did not return the saved course.')
     setCourses((current) => [...current, course].sort((a, b) => a.name.localeCompare(b.name)))
@@ -3289,6 +3466,7 @@ function App() {
             })}
             onAdd={(courseId) => openGradeEditor(undefined, courseId)}
             onEdit={openGradeEditor}
+            onDeleteCourse={confirmCourseDeletion}
             onEditCourse={openCourseEditor}
             onFiltersChange={setGradeFilters}
           />
@@ -3684,23 +3862,10 @@ function App() {
                   ))}
                 </select>
               </label>
-              <fieldset className="calendar-color-picker">
-                <legend>Color</legend>
-                <div>
-                  {CALENDAR_COLORS.map((color) => (
-                    <label key={color.value} title={color.label}>
-                      <input
-                        checked={calendarDraft.color === color.value}
-                        name="calendar-color"
-                        onChange={() => setCalendarDraft((current) => ({ ...current, color: color.value }))}
-                        type="radio"
-                        value={color.value}
-                      />
-                      <span style={{ backgroundColor: color.value }} />
-                    </label>
-                  ))}
-                </div>
-              </fieldset>
+              <ColorPicker
+                onChange={(color) => setCalendarDraft((current) => ({ ...current, color }))}
+                value={calendarDraft.color}
+              />
               {calendarEditorError && <p className="auth-error" role="alert">{calendarEditorError}</p>}
               <button className="auth-submit" disabled={calendarSaving} type="submit">
                 {calendarSaving ? 'Saving…' : editingCalendarEventId ? 'Save changes' : 'Add to calendar'}
@@ -3768,7 +3933,7 @@ function App() {
             <h1 id="course-editor-title">{editingCourseId ? 'Edit course' : 'Add a course'}</h1>
             <form className="auth-form" onSubmit={submitCourse}>
               <label>
-                Course name
+                <span className="required-label">Course name <Icon name="required" size={11} /></span>
                 <input
                   autoFocus
                   maxLength={64}
@@ -3777,14 +3942,7 @@ function App() {
                   value={courseNameDraft}
                 />
               </label>
-              <label>
-                Color
-                <select onChange={(event) => setCourseColorDraft(event.target.value)} value={courseColorDraft}>
-                  {COURSE_COLORS.map((color) => (
-                    <option key={color.value} value={color.value}>{color.label}</option>
-                  ))}
-                </select>
-              </label>
+              <ColorPicker onChange={setCourseColorDraft} value={courseColorDraft} />
               {courseError && <p className="auth-error" role="alert">{courseError}</p>}
               <button className="auth-submit" disabled={courseSaving} type="submit">
                 {courseSaving ? 'Saving…' : editingCourseId ? 'Save changes' : 'Create course'}
