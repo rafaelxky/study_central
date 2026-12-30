@@ -1,0 +1,8 @@
+CREATE TABLE IF NOT EXISTS time_topics (
+    id TEXT PRIMARY KEY NOT NULL,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    name TEXT NOT NULL COLLATE NOCASE,
+    UNIQUE(user_id, name)
+);
+
+ALTER TABLE time_entries ADD COLUMN topic_id TEXT REFERENCES time_topics(id) ON DELETE SET NULL;

@@ -1,9 +1,8 @@
 const SESSION_SECONDS = 60 * 60 * 24 * 7;
 const MAX_BODY_BYTES = 256 * 1024;
-const MAX_PDF_BYTES = 5_000_000;
-const PDF_CHUNK_BYTES = 1_000_000;
 const MAX_UNIVERSITY_TOKEN_BYTES = 16 * 1024;
 const PASSWORD_ITERATIONS = 50_000;
+const MAX_TIMESTAMP = 253_402_300_799; // 9999-12-31T23:59:59Z
 const CALENDAR_COLORS = new Set([
   "#bda7f5",
   "#f2a6a0",
@@ -437,7 +436,7 @@ async function saveCourse(request, db, id = null) {
 
 async function deleteCourse(request, db, id) {
   const user = await requireUser(request, db);
-  const statements = ["shortcuts", "notes", "calendar_events", "pdfs"].map((table) =>
+  const statements = ["shortcuts", "notes", "calendar_events"].map((table) =>
     db.prepare(`UPDATE ${table} SET course_id = NULL WHERE course_id = ? AND user_id = ?`)
       .bind(id, user.id));
   statements.push(
@@ -525,150 +524,6 @@ function validateNote(body) {
   return { title, content, pinned: body.pinned, course_id: body.course_id ?? null };
 }
 
-function pdfFilename(request) {
-  const encoded = request.headers.get("x-file-name");
-  if (!encoded) fail(400, "Choose a valid PDF filename.");
-  let filename;
-  try {
-    filename = decodeURIComponent(encoded);
-  } catch {
-    fail(400, "Choose a valid PDF filename.");
-  }
-  const length = Array.from(filename).length;
-  if (
-    length < 1
-    || length > 128
-    || new TextEncoder().encode(filename).length > 255
-    || !filename.toLowerCase().endsWith(".pdf")
-    || /[\p{Cc}/\\]/u.test(filename)
-  ) {
-    fail(400, "Choose a valid PDF filename.");
-  }
-  return filename;
-}
-
-async function readPdfBody(request) {
-  const contentType = request.headers.get("content-type") ?? "";
-  if (contentType.split(";")[0].trim().toLowerCase() !== "application/pdf") {
-    fail(400, "Upload must be a PDF file.");
-  }
-  if (!request.body) fail(400, "Upload must contain a PDF file.");
-  const reader = request.body.getReader();
-  const chunks = [];
-  let total = 0;
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    total += value.byteLength;
-    if (total > MAX_PDF_BYTES) {
-      await reader.cancel();
-      fail(413, "PDFs cannot be larger than 5 MB.");
-    }
-    chunks.push(value);
-  }
-  if (total === 0) fail(400, "Upload must contain a PDF file.");
-  const bytes = new Uint8Array(total);
-  let offset = 0;
-  for (const chunk of chunks) {
-    bytes.set(chunk, offset);
-    offset += chunk.byteLength;
-  }
-  if (new TextDecoder().decode(bytes.subarray(0, 5)) !== "%PDF-") {
-    fail(400, "The uploaded file is not a valid PDF.");
-  }
-  return bytes;
-}
-
-async function listPdfs(request, db) {
-  const user = await requireUser(request, db);
-  const result = await db.prepare(
-    `SELECT id, filename, size_bytes, uploaded_at, course_id
-     FROM pdfs WHERE user_id = ? ORDER BY uploaded_at DESC, id`,
-  ).bind(user.id).all();
-  return jsonResponse({ pdfs: result.results });
-}
-
-async function uploadPdf(request, db) {
-  const user = await requireUser(request, db);
-  const courseId = await validateCourseOwnership(db, user.id, request.headers.get("x-course-id"));
-  const filename = pdfFilename(request);
-  const content = await readPdfBody(request);
-  const id = randomToken();
-  const uploadedAt = timestamp();
-  const statements = [
-    db.prepare(
-      `INSERT INTO pdfs (id, user_id, filename, content, size_bytes, uploaded_at, course_id)
-       VALUES (?, ?, ?, ?, ?, ?, ?)`,
-    ).bind(id, user.id, filename, new Uint8Array(0), content.byteLength, uploadedAt, courseId),
-  ];
-  for (let offset = 0, chunkIndex = 0; offset < content.byteLength; offset += PDF_CHUNK_BYTES, chunkIndex += 1) {
-    statements.push(db.prepare(
-      "INSERT INTO pdf_chunks (pdf_id, chunk_index, content) VALUES (?, ?, ?)",
-    ).bind(id, chunkIndex, content.subarray(offset, Math.min(offset + PDF_CHUNK_BYTES, content.byteLength))));
-  }
-  await db.batch(statements);
-  return jsonResponse({
-    pdf: { id, filename, size_bytes: content.byteLength, uploaded_at: uploadedAt, course_id: courseId },
-  }, 201);
-}
-
-async function updatePdfCourse(request, db, id) {
-  const user = await requireUser(request, db);
-  const body = await readJson(request);
-  const courseId = await validateCourseOwnership(db, user.id, body.course_id);
-  const result = await db.prepare(
-    "UPDATE pdfs SET course_id = ? WHERE id = ? AND user_id = ?",
-  ).bind(courseId, id, user.id).run();
-  if (result.meta.changes === 0) fail(404, "PDF not found.");
-  const pdf = await db.prepare(
-    "SELECT id, filename, size_bytes, uploaded_at, course_id FROM pdfs WHERE id = ? AND user_id = ?",
-  ).bind(id, user.id).first();
-  return jsonResponse({ pdf });
-}
-
-function encodePdfFilename(filename) {
-  return encodeURIComponent(filename).replace(/[!'()*]/g, (character) =>
-    `%${character.charCodeAt(0).toString(16).toUpperCase()}`,
-  );
-}
-
-async function getPdfFile(request, db, id) {
-  const user = await requireUser(request, db);
-  const row = await db.prepare(
-    "SELECT filename, content, size_bytes FROM pdfs WHERE id = ? AND user_id = ?",
-  ).bind(id, user.id).first();
-  if (!row) fail(404, "PDF not found.");
-  let content = row.content;
-  if (content.byteLength === 0) {
-    const result = await db.prepare(
-      "SELECT content FROM pdf_chunks WHERE pdf_id = ? ORDER BY chunk_index",
-    ).bind(id).all();
-    const chunks = result.results.map((chunk) => chunk.content);
-    const totalBytes = chunks.reduce((total, chunk) => total + chunk.byteLength, 0);
-    if (totalBytes !== row.size_bytes || chunks.length === 0) {
-      throw new Error(`PDF ${id} has missing or incomplete stored content.`);
-    }
-    content = new Uint8Array(totalBytes);
-    let offset = 0;
-    for (const chunk of chunks) {
-      content.set(chunk, offset);
-      offset += chunk.byteLength;
-    }
-  }
-  const disposition = new URL(request.url).searchParams.get("download") === "1"
-    ? "attachment"
-    : "inline";
-  const filename = encodePdfFilename(row.filename);
-  return new Response(content, {
-    headers: {
-      "Cache-Control": "no-store",
-      "Content-Disposition": `${disposition}; filename="document.pdf"; filename*=UTF-8''${filename}`,
-      "Content-Type": "application/pdf",
-      "X-Content-Type-Options": "nosniff",
-    },
-  });
-}
-
 async function listNotes(request, db) {
   const user = await requireUser(request, db);
   const result = await db.prepare(
@@ -747,6 +602,79 @@ async function updateTask(request, db, id) {
   ).bind(id, user.id).first();
   if (!task) fail(404, "Task not found.");
   return jsonResponse({ task: { ...task, completed: Boolean(task.completed) } });
+}
+
+function validateTimeEntry(body) {
+  const startedAt = body.started_at;
+  const endedAt = body.ended_at ?? null;
+  const valid = (value) => Number.isInteger(value) && value >= 0 && value <= MAX_TIMESTAMP;
+  if (!valid(startedAt)) fail(400, "Enter a valid start time.");
+  if (endedAt !== null && !valid(endedAt)) fail(400, "Enter a valid end time.");
+  if (endedAt !== null && endedAt < startedAt) fail(400, "End time cannot be before the start time.");
+  return { started_at: startedAt, ended_at: endedAt, topic_id: body.topic_id ?? null };
+}
+
+async function listTimeTopics(request, db) {
+  const user = await requireUser(request, db);
+  const result = await db.prepare(
+    "SELECT id, name FROM time_topics WHERE user_id = ? ORDER BY name, id",
+  ).bind(user.id).all();
+  return jsonResponse({ topics: result.results });
+}
+
+async function createTimeTopic(request, db) {
+  const user = await requireUser(request, db);
+  const body = await readJson(request);
+  const name = typeof body.name === "string" ? body.name.trim() : "";
+  if (!name || characterCount(name) > 64 || /\p{Cc}/u.test(name)) {
+    fail(400, "Topic name must be between 1 and 64 characters.");
+  }
+  const topic = { id: randomToken(), name };
+  try {
+    await db.prepare("INSERT INTO time_topics (id, user_id, name) VALUES (?, ?, ?)")
+      .bind(topic.id, user.id, name).run();
+  } catch (error) {
+    if (uniqueConstraint(error, "time_topics.user_id, time_topics.name")) {
+      fail(409, "A topic with that name already exists.");
+    }
+    throw error;
+  }
+  return jsonResponse({ topic }, 201);
+}
+
+async function validateTopicOwnership(db, userId, topicId) {
+  if (topicId === null) return;
+  if (typeof topicId !== "string") fail(400, "Topic selection is invalid.");
+  const topic = await db.prepare("SELECT id FROM time_topics WHERE id = ? AND user_id = ?")
+    .bind(topicId, userId).first();
+  if (!topic) fail(400, "Topic not found.");
+}
+
+async function listTimeEntries(request, db) {
+  const user = await requireUser(request, db);
+  const result = await db.prepare(
+    `SELECT id, started_at, ended_at, topic_id FROM time_entries
+     WHERE user_id = ? ORDER BY started_at DESC, id`,
+  ).bind(user.id).all();
+  return jsonResponse({ entries: result.results });
+}
+
+async function saveTimeEntry(request, db, id = null) {
+  const user = await requireUser(request, db);
+  const entry = validateTimeEntry(await readJson(request));
+  await validateTopicOwnership(db, user.id, entry.topic_id);
+  const entryId = id ?? randomToken();
+  if (id) {
+    const result = await db.prepare(
+      "UPDATE time_entries SET started_at = ?, ended_at = ?, topic_id = ? WHERE id = ? AND user_id = ?",
+    ).bind(entry.started_at, entry.ended_at, entry.topic_id, id, user.id).run();
+    if (result.meta.changes === 0) fail(404, "Time entry not found.");
+  } else {
+    await db.prepare(
+      "INSERT INTO time_entries (id, user_id, started_at, ended_at, topic_id) VALUES (?, ?, ?, ?, ?)",
+    ).bind(entryId, user.id, entry.started_at, entry.ended_at, entry.topic_id).run();
+  }
+  return jsonResponse({ entry: { id: entryId, ...entry } }, id ? 200 : 201);
 }
 
 function isCalendarDate(value) {
@@ -997,15 +925,6 @@ async function routeApi(request, env) {
     } else if (parts.length === 3 && parts[1] === "courses") {
       if (method === "PUT") response = await saveCourse(request, db, parts[2]);
       if (method === "DELETE") response = await deleteCourse(request, db, parts[2]);
-    } else if (parts.length === 2 && parts[1] === "pdfs") {
-      if (method === "GET") response = await listPdfs(request, db);
-      if (method === "POST") response = await uploadPdf(request, db);
-    } else if (parts.length === 3 && parts[1] === "pdfs" && method === "DELETE") {
-      response = await deleteOwned(request, db, "pdfs", parts[2], "PDF");
-    } else if (parts.length === 3 && parts[1] === "pdfs" && method === "PUT") {
-      response = await updatePdfCourse(request, db, parts[2]);
-    } else if (parts.length === 4 && parts[1] === "pdfs" && parts[3] === "file" && method === "GET") {
-      response = await getPdfFile(request, db, parts[2]);
     } else if (parts.length === 2 && parts[1] === "shortcuts") {
       if (method === "GET") response = await listShortcuts(request, db);
       if (method === "POST") response = await createShortcut(request, db);
@@ -1025,6 +944,17 @@ async function routeApi(request, env) {
     } else if (parts.length === 3 && parts[1] === "tasks") {
       if (method === "PATCH") response = await updateTask(request, db, parts[2]);
       if (method === "DELETE") response = await deleteOwned(request, db, "tasks", parts[2], "Task");
+    } else if (parts.length === 2 && parts[1] === "time-topics") {
+      if (method === "GET") response = await listTimeTopics(request, db);
+      if (method === "POST") response = await createTimeTopic(request, db);
+    } else if (parts.length === 3 && parts[1] === "time-topics" && method === "DELETE") {
+      response = await deleteOwned(request, db, "time_topics", parts[2], "Topic");
+    } else if (parts.length === 2 && parts[1] === "time-entries") {
+      if (method === "GET") response = await listTimeEntries(request, db);
+      if (method === "POST") response = await saveTimeEntry(request, db);
+    } else if (parts.length === 3 && parts[1] === "time-entries") {
+      if (method === "PUT") response = await saveTimeEntry(request, db, parts[2]);
+      if (method === "DELETE") response = await deleteOwned(request, db, "time_entries", parts[2], "Time entry");
     } else if (parts.length === 3 && parts[1] === "calendar" && parts[2] === "events") {
       if (method === "GET") response = await listCalendarEvents(request, db);
       if (method === "POST") response = await saveCalendarEvent(request, db);

@@ -17,11 +17,7 @@ use argon2::{
 };
 use axum::{
     Json, Router,
-    body::{Body, Bytes},
-    extract::{
-        DefaultBodyLimit, Path, Query, State,
-        rejection::{BytesRejection, JsonRejection},
-    },
+    extract::{Path, State, rejection::JsonRejection},
     http::{HeaderMap, HeaderValue, StatusCode, header},
     response::{IntoResponse, Response},
     routing::{get, post},
@@ -42,7 +38,6 @@ const SESSION_SECONDS: i64 = 60 * 60 * 24 * 7;
 const MAX_FAVICON_BYTES: usize = 64 * 1024;
 const MAX_WEBSITE_HTML_BYTES: usize = 512 * 1024;
 const MAX_UNIVERSITY_TOKEN_BYTES: usize = 16 * 1024;
-const MAX_PDF_BYTES: usize = 5_000_000;
 const COURSE_COLORS: [&str; 6] = [
     "#bda7f5", "#f2a6a0", "#f2c879", "#83c9ad", "#83b8e8", "#d99bc8",
 ];
@@ -54,30 +49,6 @@ struct AppState {
     secure_cookie: bool,
     http_client: Client,
     jwt_cipher: Option<Arc<Aes256Gcm>>,
-}
-
-#[derive(Serialize)]
-struct PdfMetadata {
-    id: String,
-    filename: String,
-    size_bytes: i64,
-    uploaded_at: i64,
-    course_id: Option<String>,
-}
-
-#[derive(Serialize)]
-struct PdfsResponse {
-    pdfs: Vec<PdfMetadata>,
-}
-
-#[derive(Serialize)]
-struct PdfResponse {
-    pdf: PdfMetadata,
-}
-
-#[derive(Deserialize)]
-struct PdfFileQuery {
-    download: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -102,11 +73,6 @@ struct CoursesResponse {
 #[derive(Serialize)]
 struct CourseResponse {
     course: Course,
-}
-
-#[derive(Deserialize)]
-struct CourseAssociationRequest {
-    course_id: Option<String>,
 }
 
 #[derive(Debug)]
@@ -248,6 +214,52 @@ struct TaskResponse {
 }
 
 #[derive(Deserialize)]
+struct SaveTimeEntryRequest {
+    started_at: i64,
+    ended_at: Option<i64>,
+    topic_id: Option<String>,
+}
+
+#[derive(Serialize)]
+struct TimeEntry {
+    id: String,
+    started_at: i64,
+    ended_at: Option<i64>,
+    topic_id: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct CreateTimeTopicRequest {
+    name: String,
+}
+
+#[derive(Serialize)]
+struct TimeTopic {
+    id: String,
+    name: String,
+}
+
+#[derive(Serialize)]
+struct TimeTopicsResponse {
+    topics: Vec<TimeTopic>,
+}
+
+#[derive(Serialize)]
+struct TimeTopicResponse {
+    topic: TimeTopic,
+}
+
+#[derive(Serialize)]
+struct TimeEntriesResponse {
+    entries: Vec<TimeEntry>,
+}
+
+#[derive(Serialize)]
+struct TimeEntryResponse {
+    entry: TimeEntry,
+}
+
+#[derive(Deserialize)]
 struct SaveCalendarEventRequest {
     title: String,
     description: String,
@@ -374,24 +386,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     .execute(&pool)
     .await?;
     sqlx::query(
-        "CREATE TABLE IF NOT EXISTS pdfs (
-            id TEXT PRIMARY KEY NOT NULL,
-            user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-            course_id TEXT REFERENCES courses(id) ON DELETE SET NULL,
-            filename TEXT NOT NULL,
-            content BLOB NOT NULL,
-            size_bytes INTEGER NOT NULL,
-            uploaded_at INTEGER NOT NULL
-        )",
-    )
-    .execute(&pool)
-    .await?;
-    sqlx::query(
-        "CREATE INDEX IF NOT EXISTS pdfs_user_uploaded_at ON pdfs(user_id, uploaded_at DESC)",
-    )
-    .execute(&pool)
-    .await?;
-    sqlx::query(
         "CREATE TABLE IF NOT EXISTS tasks (
             id TEXT PRIMARY KEY NOT NULL,
             user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -399,6 +393,32 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             completed INTEGER NOT NULL DEFAULT 0,
             created_at INTEGER NOT NULL
         )",
+    )
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        "CREATE TABLE IF NOT EXISTS time_topics (
+            id TEXT PRIMARY KEY NOT NULL,
+            user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            name TEXT NOT NULL COLLATE NOCASE,
+            UNIQUE(user_id, name)
+        )",
+    )
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        "CREATE TABLE IF NOT EXISTS time_entries (
+            id TEXT PRIMARY KEY NOT NULL,
+            user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            topic_id TEXT REFERENCES time_topics(id) ON DELETE SET NULL,
+            started_at INTEGER NOT NULL,
+            ended_at INTEGER
+        )",
+    )
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        "CREATE INDEX IF NOT EXISTS time_entries_user_started_at ON time_entries(user_id, started_at DESC)",
     )
     .execute(&pool)
     .await?;
@@ -472,9 +492,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     )
     .execute(&pool)
     .await?;
-    for table in ["shortcuts", "notes", "calendar_events", "pdfs"] {
+    for table in ["shortcuts", "notes", "calendar_events"] {
         ensure_course_column(&pool, table).await?;
     }
+    ensure_reference_column(&pool, "time_entries", "topic_id", "time_topics").await?;
 
     let dummy_password_hash = hash_password("not-a-real-user-password")
         .await
@@ -532,6 +553,22 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             axum::routing::patch(update_task).delete(delete_task),
         )
         .route(
+            "/api/time-topics",
+            get(list_time_topics).post(create_time_topic),
+        )
+        .route(
+            "/api/time-topics/{id}",
+            axum::routing::delete(delete_time_topic),
+        )
+        .route(
+            "/api/time-entries",
+            get(list_time_entries).post(create_time_entry),
+        )
+        .route(
+            "/api/time-entries/{id}",
+            axum::routing::put(update_time_entry).delete(delete_time_entry),
+        )
+        .route(
             "/api/calendar/events",
             get(list_calendar_events).post(create_calendar_event),
         )
@@ -545,17 +582,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .put(save_university_token)
                 .delete(delete_university_token),
         )
-        .route(
-            "/api/pdfs",
-            get(list_pdfs)
-                .post(upload_pdf)
-                .route_layer(DefaultBodyLimit::max(MAX_PDF_BYTES)),
-        )
-        .route(
-            "/api/pdfs/{id}",
-            axum::routing::put(update_pdf_course).delete(delete_pdf),
-        )
-        .route("/api/pdfs/{id}/file", get(get_pdf_file))
         .with_state(state);
 
     let address = env::var("BIND_ADDR").unwrap_or_else(|_| "127.0.0.1:3001".into());
@@ -567,14 +593,23 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 async fn ensure_course_column(pool: &SqlitePool, table: &str) -> Result<(), sqlx::Error> {
+    ensure_reference_column(pool, table, "course_id", "courses").await
+}
+
+async fn ensure_reference_column(
+    pool: &SqlitePool,
+    table: &str,
+    column: &str,
+    target: &str,
+) -> Result<(), sqlx::Error> {
     let columns: i64 = sqlx::query_scalar(&format!(
-        "SELECT COUNT(*) FROM pragma_table_info('{table}') WHERE name = 'course_id'"
+        "SELECT COUNT(*) FROM pragma_table_info('{table}') WHERE name = '{column}'"
     ))
     .fetch_one(pool)
     .await?;
     if columns == 0 {
         sqlx::query(&format!(
-            "ALTER TABLE {table} ADD COLUMN course_id TEXT REFERENCES courses(id) ON DELETE SET NULL"
+            "ALTER TABLE {table} ADD COLUMN {column} TEXT REFERENCES {target}(id) ON DELETE SET NULL"
         ))
         .execute(pool)
         .await?;
@@ -1457,6 +1492,274 @@ fn validate_task_text(text: &str) -> Result<&str, ApiError> {
     Ok(text)
 }
 
+async fn list_time_topics(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
+    let user_id = authenticated_user_id(&state, &headers).await?;
+    let topics = sqlx::query_as::<_, (String, String)>(
+        "SELECT id, name FROM time_topics WHERE user_id = ? ORDER BY name, id",
+    )
+    .bind(user_id)
+    .fetch_all(&state.pool)
+    .await
+    .map_err(ApiError::internal)?
+    .into_iter()
+    .map(|(id, name)| TimeTopic { id, name })
+    .collect();
+    let mut response = Json(TimeTopicsResponse { topics }).into_response();
+    response
+        .headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    Ok(response)
+}
+
+async fn create_time_topic(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    request: Result<Json<CreateTimeTopicRequest>, JsonRejection>,
+) -> Result<Response, ApiError> {
+    let user_id = authenticated_user_id(&state, &headers).await?;
+    let Json(request) = request.map_err(|_| {
+        ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "Request body must contain valid JSON.",
+        )
+    })?;
+    let topic = TimeTopic {
+        id: random_token(),
+        name: validate_topic_name(&request.name)?.to_owned(),
+    };
+    let result = sqlx::query("INSERT INTO time_topics (id, user_id, name) VALUES (?, ?, ?)")
+        .bind(&topic.id)
+        .bind(user_id)
+        .bind(&topic.name)
+        .execute(&state.pool)
+        .await;
+    if let Err(error) = result {
+        if let sqlx::Error::Database(database_error) = &error {
+            if database_error.is_unique_violation() {
+                return Err(ApiError::new(
+                    StatusCode::CONFLICT,
+                    "A topic with that name already exists.",
+                ));
+            }
+        }
+        return Err(ApiError::internal(error));
+    }
+    let mut response = (StatusCode::CREATED, Json(TimeTopicResponse { topic })).into_response();
+    response
+        .headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    Ok(response)
+}
+
+async fn delete_time_topic(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Result<Response, ApiError> {
+    let user_id = authenticated_user_id(&state, &headers).await?;
+    let result = sqlx::query("DELETE FROM time_topics WHERE id = ? AND user_id = ?")
+        .bind(id)
+        .bind(user_id)
+        .execute(&state.pool)
+        .await
+        .map_err(ApiError::internal)?;
+    if result.rows_affected() == 0 {
+        return Err(ApiError::new(StatusCode::NOT_FOUND, "Topic not found."));
+    }
+    Ok(StatusCode::NO_CONTENT.into_response())
+}
+
+fn validate_topic_name(name: &str) -> Result<&str, ApiError> {
+    let name = name.trim();
+    if name.is_empty() || name.chars().count() > 64 || name.chars().any(char::is_control) {
+        return Err(ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "Topic name must be between 1 and 64 characters.",
+        ));
+    }
+    Ok(name)
+}
+
+async fn validate_topic_ownership(
+    pool: &SqlitePool,
+    user_id: &str,
+    topic_id: Option<&str>,
+) -> Result<(), ApiError> {
+    let Some(topic_id) = topic_id else {
+        return Ok(());
+    };
+    let exists: bool =
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM time_topics WHERE id = ? AND user_id = ?)")
+            .bind(topic_id)
+            .bind(user_id)
+            .fetch_one(pool)
+            .await
+            .map_err(ApiError::internal)?;
+    if !exists {
+        return Err(ApiError::new(StatusCode::BAD_REQUEST, "Topic not found."));
+    }
+    Ok(())
+}
+
+async fn list_time_entries(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
+    let user_id = authenticated_user_id(&state, &headers).await?;
+    let entries = sqlx::query_as::<_, (String, i64, Option<i64>, Option<String>)>(
+        "SELECT id, started_at, ended_at, topic_id FROM time_entries
+         WHERE user_id = ? ORDER BY started_at DESC, id",
+    )
+    .bind(user_id)
+    .fetch_all(&state.pool)
+    .await
+    .map_err(ApiError::internal)?
+    .into_iter()
+    .map(|(id, started_at, ended_at, topic_id)| TimeEntry {
+        id,
+        started_at,
+        ended_at,
+        topic_id,
+    })
+    .collect();
+    let mut response = Json(TimeEntriesResponse { entries }).into_response();
+    response
+        .headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    Ok(response)
+}
+
+async fn create_time_entry(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    request: Result<Json<SaveTimeEntryRequest>, JsonRejection>,
+) -> Result<Response, ApiError> {
+    let user_id = authenticated_user_id(&state, &headers).await?;
+    let Json(request) = request.map_err(|_| {
+        ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "Request body must contain valid JSON.",
+        )
+    })?;
+    validate_time_entry(&request)?;
+    validate_topic_ownership(&state.pool, &user_id, request.topic_id.as_deref()).await?;
+    let entry = TimeEntry {
+        id: random_token(),
+        started_at: request.started_at,
+        ended_at: request.ended_at,
+        topic_id: request.topic_id,
+    };
+    sqlx::query("INSERT INTO time_entries (id, user_id, started_at, ended_at, topic_id) VALUES (?, ?, ?, ?, ?)")
+        .bind(&entry.id)
+        .bind(user_id)
+        .bind(entry.started_at)
+        .bind(entry.ended_at)
+        .bind(&entry.topic_id)
+        .execute(&state.pool)
+        .await
+        .map_err(ApiError::internal)?;
+    let mut response = (StatusCode::CREATED, Json(TimeEntryResponse { entry })).into_response();
+    response
+        .headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    Ok(response)
+}
+
+async fn update_time_entry(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    request: Result<Json<SaveTimeEntryRequest>, JsonRejection>,
+) -> Result<Response, ApiError> {
+    let user_id = authenticated_user_id(&state, &headers).await?;
+    let Json(request) = request.map_err(|_| {
+        ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "Request body must contain valid JSON.",
+        )
+    })?;
+    validate_time_entry(&request)?;
+    validate_topic_ownership(&state.pool, &user_id, request.topic_id.as_deref()).await?;
+    let entry = TimeEntry {
+        id,
+        started_at: request.started_at,
+        ended_at: request.ended_at,
+        topic_id: request.topic_id,
+    };
+    let result = sqlx::query(
+        "UPDATE time_entries SET started_at = ?, ended_at = ?, topic_id = ? WHERE id = ? AND user_id = ?",
+    )
+    .bind(entry.started_at)
+    .bind(entry.ended_at)
+    .bind(&entry.topic_id)
+    .bind(&entry.id)
+    .bind(user_id)
+    .execute(&state.pool)
+    .await
+    .map_err(ApiError::internal)?;
+    if result.rows_affected() == 0 {
+        return Err(ApiError::new(
+            StatusCode::NOT_FOUND,
+            "Time entry not found.",
+        ));
+    }
+    let mut response = Json(TimeEntryResponse { entry }).into_response();
+    response
+        .headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    Ok(response)
+}
+
+async fn delete_time_entry(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Result<Response, ApiError> {
+    let user_id = authenticated_user_id(&state, &headers).await?;
+    let result = sqlx::query("DELETE FROM time_entries WHERE id = ? AND user_id = ?")
+        .bind(id)
+        .bind(user_id)
+        .execute(&state.pool)
+        .await
+        .map_err(ApiError::internal)?;
+    if result.rows_affected() == 0 {
+        return Err(ApiError::new(
+            StatusCode::NOT_FOUND,
+            "Time entry not found.",
+        ));
+    }
+    Ok(StatusCode::NO_CONTENT.into_response())
+}
+
+fn validate_time_entry(entry: &SaveTimeEntryRequest) -> Result<(), ApiError> {
+    // Unix seconds, up to 9999-12-31T23:59:59Z.
+    let valid = 0..=253_402_300_799;
+    if !valid.contains(&entry.started_at) {
+        return Err(ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "Enter a valid start time.",
+        ));
+    }
+    if let Some(ended_at) = entry.ended_at {
+        if !valid.contains(&ended_at) {
+            return Err(ApiError::new(
+                StatusCode::BAD_REQUEST,
+                "Enter a valid end time.",
+            ));
+        }
+        if ended_at < entry.started_at {
+            return Err(ApiError::new(
+                StatusCode::BAD_REQUEST,
+                "End time cannot be before the start time.",
+            ));
+        }
+    }
+    Ok(())
+}
+
 type CalendarEventRow = (
     String,
     String,
@@ -1879,296 +2182,6 @@ async fn authenticated_user_id(state: &AppState, headers: &HeaderMap) -> Result<
             .map_err(ApiError::internal)?;
     user_id
         .ok_or_else(|| ApiError::new(StatusCode::UNAUTHORIZED, "Log in to manage your workspace."))
-}
-
-async fn list_pdfs(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-) -> Result<Response, ApiError> {
-    let user_id = authenticated_user_id(&state, &headers).await?;
-    let rows = sqlx::query_as::<_, (String, String, i64, i64, Option<String>)>(
-        "SELECT id, filename, size_bytes, uploaded_at, course_id
-         FROM pdfs WHERE user_id = ? ORDER BY uploaded_at DESC, id",
-    )
-    .bind(user_id)
-    .fetch_all(&state.pool)
-    .await
-    .map_err(ApiError::internal)?;
-    let pdfs = rows
-        .into_iter()
-        .map(
-            |(id, filename, size_bytes, uploaded_at, course_id)| PdfMetadata {
-                id,
-                filename,
-                size_bytes,
-                uploaded_at,
-                course_id,
-            },
-        )
-        .collect();
-    let mut response = Json(PdfsResponse { pdfs }).into_response();
-    response
-        .headers_mut()
-        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-    Ok(response)
-}
-
-async fn upload_pdf(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    body: Result<Bytes, BytesRejection>,
-) -> Result<Response, ApiError> {
-    let user_id = authenticated_user_id(&state, &headers).await?;
-    let course_id = headers
-        .get("x-course-id")
-        .and_then(|value| value.to_str().ok())
-        .filter(|value| !value.trim().is_empty())
-        .map(str::to_owned);
-    validate_course_ownership(&state.pool, &user_id, course_id.as_deref()).await?;
-    let body = body.map_err(|rejection| {
-        if rejection.status() == StatusCode::PAYLOAD_TOO_LARGE {
-            ApiError::new(
-                StatusCode::PAYLOAD_TOO_LARGE,
-                "PDFs cannot be larger than 5 MB.",
-            )
-        } else {
-            ApiError::new(
-                StatusCode::BAD_REQUEST,
-                "The uploaded PDF could not be read.",
-            )
-        }
-    })?;
-    let filename = headers
-        .get("x-file-name")
-        .and_then(|value| value.to_str().ok())
-        .and_then(decode_pdf_filename)
-        .ok_or_else(|| ApiError::new(StatusCode::BAD_REQUEST, "Choose a valid PDF filename."))?;
-    let content_type = headers
-        .get(header::CONTENT_TYPE)
-        .and_then(|value| value.to_str().ok())
-        .unwrap_or_default();
-    if !content_type
-        .split(';')
-        .next()
-        .is_some_and(|value| value.trim().eq_ignore_ascii_case("application/pdf"))
-    {
-        return Err(ApiError::new(
-            StatusCode::BAD_REQUEST,
-            "Upload must be a PDF file.",
-        ));
-    }
-    if body.is_empty() {
-        return Err(ApiError::new(
-            StatusCode::BAD_REQUEST,
-            "Upload must contain a PDF file.",
-        ));
-    }
-    if body.len() > MAX_PDF_BYTES {
-        return Err(ApiError::new(
-            StatusCode::PAYLOAD_TOO_LARGE,
-            "PDFs cannot be larger than 5 MB.",
-        ));
-    }
-    if !body.starts_with(b"%PDF-") {
-        return Err(ApiError::new(
-            StatusCode::BAD_REQUEST,
-            "The uploaded file is not a valid PDF.",
-        ));
-    }
-    let id = random_token();
-    let uploaded_at = now()?;
-    let size_bytes = i64::try_from(body.len()).map_err(ApiError::internal)?;
-    sqlx::query(
-        "INSERT INTO pdfs (id, user_id, filename, content, size_bytes, uploaded_at, course_id)
-         VALUES (?, ?, ?, ?, ?, ?, ?)",
-    )
-    .bind(&id)
-    .bind(user_id)
-    .bind(&filename)
-    .bind(body.as_ref())
-    .bind(size_bytes)
-    .bind(uploaded_at)
-    .bind(&course_id)
-    .execute(&state.pool)
-    .await
-    .map_err(ApiError::internal)?;
-    let mut response = (
-        StatusCode::CREATED,
-        Json(PdfResponse {
-            pdf: PdfMetadata {
-                id,
-                filename,
-                size_bytes,
-                uploaded_at,
-                course_id,
-            },
-        }),
-    )
-        .into_response();
-    response
-        .headers_mut()
-        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-    Ok(response)
-}
-
-async fn update_pdf_course(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    Path(id): Path<String>,
-    request: Result<Json<CourseAssociationRequest>, JsonRejection>,
-) -> Result<Response, ApiError> {
-    let user_id = authenticated_user_id(&state, &headers).await?;
-    let Json(request) = request.map_err(|_| {
-        ApiError::new(
-            StatusCode::BAD_REQUEST,
-            "Request body must contain valid JSON.",
-        )
-    })?;
-    validate_course_ownership(&state.pool, &user_id, request.course_id.as_deref()).await?;
-    let result = sqlx::query("UPDATE pdfs SET course_id = ? WHERE id = ? AND user_id = ?")
-        .bind(&request.course_id)
-        .bind(&id)
-        .bind(&user_id)
-        .execute(&state.pool)
-        .await
-        .map_err(ApiError::internal)?;
-    if result.rows_affected() == 0 {
-        return Err(ApiError::new(StatusCode::NOT_FOUND, "PDF not found."));
-    }
-    let row = sqlx::query_as::<_, (String, i64, i64)>(
-        "SELECT filename, size_bytes, uploaded_at FROM pdfs WHERE id = ? AND user_id = ?",
-    )
-    .bind(&id)
-    .bind(&user_id)
-    .fetch_one(&state.pool)
-    .await
-    .map_err(ApiError::internal)?;
-    let mut response = Json(PdfResponse {
-        pdf: PdfMetadata {
-            id,
-            filename: row.0,
-            size_bytes: row.1,
-            uploaded_at: row.2,
-            course_id: request.course_id,
-        },
-    })
-    .into_response();
-    response
-        .headers_mut()
-        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-    Ok(response)
-}
-
-async fn get_pdf_file(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    Path(id): Path<String>,
-    Query(query): Query<PdfFileQuery>,
-) -> Result<Response, ApiError> {
-    let user_id = authenticated_user_id(&state, &headers).await?;
-    let row = sqlx::query_as::<_, (String, Vec<u8>)>(
-        "SELECT filename, content FROM pdfs WHERE id = ? AND user_id = ?",
-    )
-    .bind(id)
-    .bind(user_id)
-    .fetch_optional(&state.pool)
-    .await
-    .map_err(ApiError::internal)?
-    .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "PDF not found."))?;
-    let (filename, content) = row;
-    let disposition = if matches!(query.download.as_deref(), Some("1" | "true")) {
-        "attachment"
-    } else {
-        "inline"
-    };
-    let encoded_filename = encode_pdf_filename(&filename);
-    let content_disposition =
-        format!("{disposition}; filename=\"document.pdf\"; filename*=UTF-8''{encoded_filename}");
-    let mut response = Response::new(Body::from(content));
-    *response.status_mut() = StatusCode::OK;
-    response.headers_mut().insert(
-        header::CONTENT_TYPE,
-        HeaderValue::from_static("application/pdf"),
-    );
-    response.headers_mut().insert(
-        header::CONTENT_DISPOSITION,
-        HeaderValue::from_str(&content_disposition).map_err(ApiError::internal)?,
-    );
-    response
-        .headers_mut()
-        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-    response.headers_mut().insert(
-        header::X_CONTENT_TYPE_OPTIONS,
-        HeaderValue::from_static("nosniff"),
-    );
-    Ok(response)
-}
-
-async fn delete_pdf(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    Path(id): Path<String>,
-) -> Result<Response, ApiError> {
-    let user_id = authenticated_user_id(&state, &headers).await?;
-    let result = sqlx::query("DELETE FROM pdfs WHERE id = ? AND user_id = ?")
-        .bind(id)
-        .bind(user_id)
-        .execute(&state.pool)
-        .await
-        .map_err(ApiError::internal)?;
-    if result.rows_affected() == 0 {
-        return Err(ApiError::new(StatusCode::NOT_FOUND, "PDF not found."));
-    }
-    Ok(StatusCode::NO_CONTENT.into_response())
-}
-
-fn decode_pdf_filename(value: &str) -> Option<String> {
-    let bytes = value.as_bytes();
-    let mut decoded = Vec::with_capacity(bytes.len());
-    let mut index = 0;
-    while index < bytes.len() {
-        if bytes[index] == b'%' {
-            let high = *bytes.get(index + 1)?;
-            let low = *bytes.get(index + 2)?;
-            decoded.push((hex_digit(high)? << 4) | hex_digit(low)?);
-            index += 3;
-        } else {
-            decoded.push(bytes[index]);
-            index += 1;
-        }
-    }
-    let filename = String::from_utf8(decoded).ok()?;
-    let character_count = filename.chars().count();
-    (character_count > 0
-        && character_count <= 128
-        && filename.len() <= 255
-        && filename.to_ascii_lowercase().ends_with(".pdf")
-        && !filename
-            .chars()
-            .any(|character| character.is_control() || matches!(character, '/' | '\\')))
-    .then_some(filename)
-}
-
-fn hex_digit(value: u8) -> Option<u8> {
-    match value {
-        b'0'..=b'9' => Some(value - b'0'),
-        b'a'..=b'f' => Some(value - b'a' + 10),
-        b'A'..=b'F' => Some(value - b'A' + 10),
-        _ => None,
-    }
-}
-
-fn encode_pdf_filename(value: &str) -> String {
-    value
-        .bytes()
-        .map(|byte| {
-            if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.') {
-                (byte as char).to_string()
-            } else {
-                format!("%{byte:02X}")
-            }
-        })
-        .collect()
 }
 
 async fn university_token_status(
@@ -2717,11 +2730,11 @@ fn clear_session_cookie(response: &mut Response, secure: bool) -> Result<(), Api
 #[cfg(test)]
 mod tests {
     use super::{
-        SaveCalendarEventRequest, decode_pdf_filename, encode_pdf_filename,
-        encrypt_university_token, ensure_course_column, is_public_ip, normalize_email,
-        normalize_shortcut_url, parse_encryption_key, valid_calendar_date, validate_calendar_event,
-        validate_course_fields, validate_note_fields, validate_password, validate_shortcut_name,
-        validate_task_text, validate_university_token, validate_username,
+        SaveCalendarEventRequest, SaveTimeEntryRequest, encrypt_university_token,
+        ensure_course_column, is_public_ip, normalize_email, normalize_shortcut_url,
+        parse_encryption_key, valid_calendar_date, validate_calendar_event, validate_course_fields,
+        validate_note_fields, validate_password, validate_shortcut_name, validate_task_text,
+        validate_time_entry, validate_topic_name, validate_university_token, validate_username,
     };
     use aes_gcm::{
         Aes256Gcm, Nonce,
@@ -2771,19 +2784,28 @@ mod tests {
     }
 
     #[test]
-    fn pdf_filenames_are_decoded_and_restricted() {
-        assert_eq!(
-            decode_pdf_filename("Lecture%20Notes%20%E2%9C%93.pdf").as_deref(),
-            Some("Lecture Notes ✓.pdf")
-        );
-        assert_eq!(
-            decode_pdf_filename(&encode_pdf_filename("Study notes.pdf")).as_deref(),
-            Some("Study notes.pdf")
-        );
-        assert!(decode_pdf_filename("../private.pdf").is_none());
-        assert!(decode_pdf_filename("script.txt").is_none());
-        assert!(decode_pdf_filename("bad%2Fname.pdf").is_none());
-        assert!(decode_pdf_filename("bad%0Aname.pdf").is_none());
+    fn topic_names_are_trimmed_and_bounded() {
+        assert_eq!(validate_topic_name("  AM ").unwrap(), "AM");
+        assert!(validate_topic_name(" ").is_err());
+        assert!(validate_topic_name(&"t".repeat(65)).is_err());
+        assert!(validate_topic_name("A\nM").is_err());
+    }
+
+    #[test]
+    fn time_entries_allow_open_end_and_reject_reversed_times() {
+        let check = |started_at, ended_at| {
+            validate_time_entry(&SaveTimeEntryRequest {
+                started_at,
+                ended_at,
+                topic_id: None,
+            })
+        };
+        assert!(check(1_000, None).is_ok());
+        assert!(check(1_000, Some(1_000)).is_ok());
+        assert!(check(1_000, Some(4_600)).is_ok());
+        assert!(check(1_000, Some(999)).is_err());
+        assert!(check(-1, None).is_err());
+        assert!(check(1_000, Some(i64::MAX)).is_err());
     }
 
     fn calendar_event_request() -> SaveCalendarEventRequest {
@@ -2917,7 +2939,6 @@ mod tests {
                 "calendar_events",
                 "CREATE TABLE calendar_events (id TEXT PRIMARY KEY)",
             ),
-            ("pdfs", "CREATE TABLE pdfs (id TEXT PRIMARY KEY)"),
         ] {
             sqlx::query(sql).execute(&pool).await.unwrap();
             ensure_course_column(&pool, table).await.unwrap();

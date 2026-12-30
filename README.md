@@ -1,6 +1,6 @@
 # Study Central
 
-Study Central is a React + TypeScript frontend with a Rust backend for local development and a Cloudflare Worker + D1 option for deployment. It supports account creation with username, email, and password, email/password login, session restore, and logout. Signed-in users can organize notes, PDFs, website shortcuts, and calendar items into courses; create, edit, view, search, and remove their shortcuts; pin notes to the dashboard; manage a server-saved to-do list; maintain a calendar of one-day events and recurring classes; upload, read, and delete PDFs; and save a university token to their account.
+Study Central is a React + TypeScript frontend with a Rust backend for local development and a Cloudflare Worker + D1 option for deployment. It supports account creation with username, email, and password, email/password login, session restore, and logout. Signed-in users can organize notes, website shortcuts, and calendar items into courses; create, edit, view, search, and remove their shortcuts; pin notes to the dashboard; manage a server-saved to-do list; maintain a calendar of one-day events and recurring classes; and save a university token to their account.
 
 The frontend caches only the signed-in profile in browser local storage so the dashboard can appear immediately on refresh. Passwords and session credentials stay out of local storage; the server validates the HttpOnly session cookie.
 
@@ -28,9 +28,11 @@ Start the backend and frontend in separate terminals from the project root:
 
 The frontend is served by Vite, which proxies `/api` requests to the Rust backend on `127.0.0.1:3001`. The backend creates its SQLite database at `backend/data/studyspace.sqlite`.
 
+`run_frontend.sh` signs the browser in automatically with a local development account (`dev@studyspace.test` / `studyspace-dev`), creating it on first use. Start the backend first; if the page opened before the backend was ready, reload it. Logging out lasts until the next page load. To use the normal login screen, run `DEV_AUTO_LOGIN=0 ./run_frontend.sh`. This only exists in the Vite development server, never in production builds.
+
 Open **Notes** from the left navigation to create, edit, pin, and delete notes. Notes are stored in the backend database per account; pinned notes also appear on the dashboard.
 
-Open **Courses** to create and color-code subjects, browse all materials, or view items grouped by course. Add notes, PDFs, websites, and calendar items directly from the Courses page; when inside a course, new items default to that course. The forms let you choose a different course or leave an item unassigned. Existing items can still be managed from their dedicated pages. Deleting a course keeps its materials and moves them back to Unassigned.
+Open **Courses** to create and color-code subjects, browse all materials, or view items grouped by course. Add notes, websites, and calendar items directly from the Courses page; when inside a course, new items default to that course. The forms let you choose a different course or leave an item unassigned. Existing items can still be managed from their dedicated pages. Deleting a course keeps its materials and moves them back to Unassigned.
 
 The local Rust backend creates and upgrades its course tables and associations at startup. Cloudflare D1 uses the ordered migrations in `migrations/`; `npm run deploy:worker` applies pending migrations before deploying the Worker.
 
@@ -44,14 +46,13 @@ The dashboard to-do list lets you add tasks, mark them complete or incomplete, a
 
 Open **Calendar** from the left navigation to add one-day events or weekly classes with inclusive start and end dates, descriptions, times, and color labels. Set a reminder from 1 to 30 days ahead (or leave it at no reminder); reminders appear under the bell and on the Notifications page. Calendar items are stored in the backend database per account.
 
-Open **PDFs** from the left navigation to upload, preview, fullscreen, download, and delete PDFs. Uploads require a signed-in account, are stored in the server database per account, and are limited to 5 MB per file.
+Open **Hours** from the left navigation to track time. Pick a day (today by default) and a start time, with or without an end time; unfinished entries can be ended later with **End now** or by editing them. An end time earlier than the start counts as the next day. Use **Topics** to create topics such as a subject or project, then choose one when adding or editing hours, or leave the entry without one. Deleting a topic keeps its hours. The page lists every entry, newest first, with the total of finished entries, and can be filtered by day and topic. Entries are stored in the backend database per account.
 
 Edit or remove a shortcut from its card on the dashboard. The local Rust backend fetches a site's `/favicon.ico` when a shortcut is added or edited and saves a small supported image with that shortcut. If an icon is unavailable, the shortcut still works with a generic icon. Favicon requests are limited to public HTTP(S) hosts and standard web ports; private or local network addresses and redirects are not fetched. Shortcut URLs belong to the account that created them.
 
 ## Cloudflare Workers deployment
 
 The Worker serves the frontend and handles same-origin `/api` requests using D1. There is no separate API server or `API_ORIGIN`.
-PDF uploads are split into 1 MB D1 rows to stay within D1's 2 MB per-row limit; the deployment migration creates the chunk table.
 
 1. The `study-central` D1 database is configured in `wrangler.toml` with database ID `41665065-15cb-46a3-a96b-c290c04b96d1`. If recreating the database, create it with `npm run d1:create` and replace the ID in `wrangler.toml` with the new one.
 2. In the Worker's **Settings → Variables and Secrets**, add `JWT_ENCRYPTION_KEY` as a secret if you want to enable encrypted university-token storage. Use a randomly generated 32-byte (64-character hex) key and keep it stable; changing or losing it makes saved tokens unreadable.

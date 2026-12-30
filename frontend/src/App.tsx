@@ -17,9 +17,9 @@ type IconName =
   | 'calendar'
   | 'clock'
   | 'edit'
-  | 'pdf'
+  | 'required'
 type AuthMode = 'login' | 'register'
-type WorkspacePage = 'dashboard' | 'courses' | 'notes' | 'calendar' | 'pdfs' | 'notifications'
+type WorkspacePage = 'dashboard' | 'courses' | 'notes' | 'calendar' | 'hours' | 'notifications'
 
 type User = {
   id: string
@@ -74,20 +74,6 @@ type NotesResponse = {
   error?: string
 }
 
-type PdfMetadata = {
-  id: string
-  filename: string
-  size_bytes: number
-  uploaded_at: number
-  course_id: string | null
-}
-
-type PdfsResponse = {
-  pdfs?: PdfMetadata[]
-  pdf?: PdfMetadata
-  error?: string
-}
-
 type Task = {
   id: string
   text: string
@@ -130,6 +116,40 @@ type CalendarReminder = {
   event: CalendarEvent
   occurrenceDate: string
   reminderDate: string
+}
+
+type TimeEntry = {
+  id: string
+  started_at: number
+  ended_at: number | null
+  topic_id: string | null
+}
+
+type TimeTopic = {
+  id: string
+  name: string
+}
+
+type TimeTopicsResponse = {
+  topics?: TimeTopic[]
+  topic?: TimeTopic
+  error?: string
+}
+
+type TimeEntriesResponse = {
+  entries?: TimeEntry[]
+  entry?: TimeEntry
+  error?: string
+}
+
+type TimeEntryDraft = {
+  id: string | null
+  day: string
+  start: string
+  end: string
+  topicId: string
+  // Whole days an existing entry runs beyond its end time, so editing does not shorten it.
+  extraDays: number
 }
 
 type UniversityTokenStatus = {
@@ -227,7 +247,7 @@ function workspacePageFromPath(pathname: string): WorkspacePage {
   if (pathname === '/courses' || pathname.startsWith('/courses/')) return 'courses'
   if (pathname === '/notes') return 'notes'
   if (pathname === '/calendar') return 'calendar'
-  if (pathname === '/pdfs') return 'pdfs'
+  if (pathname === '/hours') return 'hours'
   if (pathname === '/notifications') return 'notifications'
   return 'dashboard'
 }
@@ -376,7 +396,7 @@ function Icon({ name, size = 20 }: { name: IconName; size?: number }) {
     calendar: <><rect x="3" y="5" width="18" height="16" rx="2" /><path d="M16 3v4M8 3v4M3 11h18" /></>,
     clock: <><circle cx="12" cy="12" r="9" /><path d="M12 7v5l3 2" /></>,
     edit: <><path d="m15 5 4 4M4 20l4-.8L19 8a2.1 2.1 0 0 0-3-3L5 16z" /></>,
-    pdf: <><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" /><path d="M14 2v6h6M8 13h8m-8 4h5" /></>,
+    required: <path d="M12 4v16M5 8l14 8M19 8 5 16" />,
   }
 
   return (
@@ -505,6 +525,36 @@ async function calendarEventsRequest(
   return readApiResponse<CalendarEventsResponse>(response, 'Could not manage calendar events.')
 }
 
+async function timeEntriesRequest(
+  path = '',
+  options: { method?: 'GET' | 'POST' | 'PUT' | 'DELETE'; body?: object } = {},
+): Promise<TimeEntriesResponse> {
+  const response = await fetch(`/api/time-entries${path}`, {
+    method: options.method ?? 'GET',
+    headers: options.body ? { 'Content-Type': 'application/json' } : undefined,
+    credentials: 'same-origin',
+    body: options.body ? JSON.stringify(options.body) : undefined,
+  })
+
+  if (response.status === 204) return {}
+  return readApiResponse<TimeEntriesResponse>(response, 'Could not manage time entries.')
+}
+
+async function timeTopicsRequest(
+  path = '',
+  options: { method?: 'GET' | 'POST' | 'DELETE'; body?: object } = {},
+): Promise<TimeTopicsResponse> {
+  const response = await fetch(`/api/time-topics${path}`, {
+    method: options.method ?? 'GET',
+    headers: options.body ? { 'Content-Type': 'application/json' } : undefined,
+    credentials: 'same-origin',
+    body: options.body ? JSON.stringify(options.body) : undefined,
+  })
+
+  if (response.status === 204) return {}
+  return readApiResponse<TimeTopicsResponse>(response, 'Could not manage topics.')
+}
+
 async function universityTokenRequest(
   options: { method?: 'GET' | 'PUT' | 'DELETE'; token?: string } = {},
 ): Promise<UniversityTokenStatus> {
@@ -520,43 +570,415 @@ async function universityTokenRequest(
   return readApiResponse<UniversityTokenStatus>(response, 'Could not manage the university token.')
 }
 
-async function pdfsRequest(file?: File, courseId?: string | null): Promise<PdfsResponse> {
-  const response = await fetch('/api/pdfs', {
-    method: file ? 'POST' : 'GET',
-    headers: file ? {
-      'Content-Type': 'application/pdf',
-      'X-File-Name': encodeURIComponent(file.name),
-      ...(courseId ? { 'X-Course-Id': courseId } : {}),
-    } : undefined,
-    credentials: 'same-origin',
-    body: file,
-  })
-  return readApiResponse<PdfsResponse>(response, file ? 'Could not upload the PDF.' : 'Could not load PDFs.')
+function localTimeString(date: Date): string {
+  return `${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`
 }
 
-async function updatePdfCourseRequest(id: string, courseId: string | null): Promise<PdfsResponse> {
-  const response = await fetch(`/api/pdfs/${encodeURIComponent(id)}`, {
-    method: 'PUT',
-    headers: { 'Content-Type': 'application/json' },
-    credentials: 'same-origin',
-    body: JSON.stringify({ course_id: courseId }),
-  })
-  return readApiResponse<PdfsResponse>(response, 'Could not update the PDF course.')
+function localTimestamp(day: string, time: string): number {
+  return Math.floor(new Date(`${day}T${time}`).getTime() / 1000)
 }
 
-async function deletePdfRequest(id: string): Promise<void> {
-  const response = await fetch(`/api/pdfs/${encodeURIComponent(id)}`, {
-    method: 'DELETE',
-    credentials: 'same-origin',
-  })
-  if (response.status === 204) return
-  await readApiResponse<{ error?: string }>(response, 'Could not delete the PDF.')
+function makeTimeEntryDraft(entry?: TimeEntry): TimeEntryDraft {
+  const startDate = entry ? new Date(entry.started_at * 1000) : new Date()
+  const draft: TimeEntryDraft = {
+    id: entry?.id ?? null,
+    day: localDateString(startDate),
+    start: localTimeString(startDate),
+    end: '',
+    topicId: entry?.topic_id ?? '',
+    extraDays: 0,
+  }
+  if (!entry || entry.ended_at === null) return draft
+  const endDate = new Date(entry.ended_at * 1000)
+  draft.end = localTimeString(endDate)
+  const endDay = localDateString(endDate)
+  while (draftEndDay(draft) < endDay) draft.extraDays += 1
+  return draft
 }
 
-function formatFileSize(size: number): string {
-  return size < 1024 * 1024
-    ? `${Math.max(1, Math.round(size / 1024))} KB`
-    : `${(size / (1024 * 1024)).toFixed(1)} MB`
+// An end time earlier than the start time falls on the next day.
+function draftEndDay(draft: TimeEntryDraft): string {
+  return shiftDate(draft.day, draft.extraDays + (draft.end < draft.start ? 1 : 0))
+}
+
+function currentMinuteTimestamp(): number {
+  return Math.floor(Date.now() / 60_000) * 60
+}
+
+function formatDuration(seconds: number): string {
+  const minutes = Math.floor(seconds / 60)
+  return `${Math.floor(minutes / 60)}h ${String(minutes % 60).padStart(2, '0')}m`
+}
+
+function formatEntryDate(timestamp: number): string {
+  return new Date(timestamp * 1000).toLocaleDateString(undefined, {
+    weekday: 'short',
+    month: 'short',
+    day: 'numeric',
+    year: 'numeric',
+  })
+}
+
+function formatEntryTimes(entry: TimeEntry): string {
+  const time = (timestamp: number) =>
+    new Date(timestamp * 1000).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })
+  if (entry.ended_at === null) return `Started at ${time(entry.started_at)}`
+  const endDate = formatEntryDate(entry.ended_at)
+  const endPrefix = endDate === formatEntryDate(entry.started_at) ? '' : `${endDate}, `
+  return `${time(entry.started_at)} – ${endPrefix}${time(entry.ended_at)}`
+}
+
+function HoursPage() {
+  const [entries, setEntries] = useState<TimeEntry[]>([])
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState('')
+  const [draft, setDraft] = useState<TimeEntryDraft | null>(null)
+  const [dayFilter, setDayFilter] = useState('')
+  // '' shows every topic, 'none' shows entries without one, otherwise a topic id.
+  const [topicFilter, setTopicFilter] = useState('')
+  const [saving, setSaving] = useState(false)
+  const [draftError, setDraftError] = useState('')
+  const [topics, setTopics] = useState<TimeTopic[]>([])
+  const [topicsOpen, setTopicsOpen] = useState(false)
+  const [topicName, setTopicName] = useState('')
+  const [topicSaving, setTopicSaving] = useState(false)
+  const [topicError, setTopicError] = useState('')
+
+  useEffect(() => {
+    let active = true
+    void Promise.all([timeEntriesRequest(), timeTopicsRequest()])
+      .then(([entriesResult, topicsResult]) => {
+        if (!active) return
+        setEntries(entriesResult.entries ?? [])
+        setTopics(topicsResult.topics ?? [])
+      })
+      .catch((requestError: unknown) => {
+        if (active) setError(requestError instanceof Error ? requestError.message : 'Could not load time entries.')
+      })
+      .finally(() => {
+        if (active) setLoading(false)
+      })
+    return () => {
+      active = false
+    }
+  }, [])
+
+  function openEditor(entry?: TimeEntry) {
+    setDraftError('')
+    const newDraft = makeTimeEntryDraft(entry)
+    if (!entry && topicFilter !== 'none') newDraft.topicId = topicFilter
+    setDraft(newDraft)
+  }
+
+  async function saveEntry(id: string | null, startedAt: number, endedAt: number | null, topicId: string | null) {
+    const result = await timeEntriesRequest(id ? `/${encodeURIComponent(id)}` : '', {
+      method: id ? 'PUT' : 'POST',
+      body: { started_at: startedAt, ended_at: endedAt, topic_id: topicId },
+    })
+    const savedEntry = result.entry
+    if (!savedEntry) throw new Error('The server did not return the saved time entry.')
+    setEntries((current) => [
+      savedEntry,
+      ...current.filter((entry) => entry.id !== savedEntry.id),
+    ].sort((a, b) => b.started_at - a.started_at))
+  }
+
+  async function submitEntry(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    if (!draft) return
+    setSaving(true)
+    setDraftError('')
+    try {
+      await saveEntry(
+        draft.id,
+        localTimestamp(draft.day, draft.start),
+        draft.end ? localTimestamp(draftEndDay(draft), draft.end) : null,
+        draft.topicId || null,
+      )
+      if (draft.day !== dayFilter) setDayFilter('')
+      if ((draft.topicId || 'none') !== topicFilter) setTopicFilter('')
+      setDraft(null)
+    } catch (requestError) {
+      setDraftError(requestError instanceof Error ? requestError.message : 'Could not save the time entry.')
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  async function endEntryNow(entry: TimeEntry) {
+    setError('')
+    try {
+      await saveEntry(entry.id, entry.started_at, currentMinuteTimestamp(), entry.topic_id)
+    } catch (requestError) {
+      setError(requestError instanceof Error ? requestError.message : 'Could not end the time entry.')
+    }
+  }
+
+  async function removeEntry(entry: TimeEntry) {
+    if (!window.confirm(`Delete the entry from ${formatEntryDate(entry.started_at)} (${formatEntryTimes(entry)})?`)) return
+    setError('')
+    try {
+      await timeEntriesRequest(`/${encodeURIComponent(entry.id)}`, { method: 'DELETE' })
+      setEntries((current) => current.filter((item) => item.id !== entry.id))
+    } catch (requestError) {
+      setError(requestError instanceof Error ? requestError.message : 'Could not delete the time entry.')
+    }
+  }
+
+  function openTopics() {
+    setTopicName('')
+    setTopicError('')
+    setTopicsOpen(true)
+  }
+
+  async function submitTopic(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    setTopicSaving(true)
+    setTopicError('')
+    try {
+      const { topic } = await timeTopicsRequest('', { method: 'POST', body: { name: topicName } })
+      if (!topic) throw new Error('The server did not return the topic.')
+      setTopics((current) => [...current, topic].sort((a, b) => a.name.localeCompare(b.name)))
+      setTopicName('')
+    } catch (requestError) {
+      setTopicError(requestError instanceof Error ? requestError.message : 'Could not add the topic.')
+    } finally {
+      setTopicSaving(false)
+    }
+  }
+
+  async function removeTopic(topic: TimeTopic) {
+    if (!window.confirm(`Delete "${topic.name}"? Its hours will be kept without a topic.`)) return
+    setTopicError('')
+    try {
+      await timeTopicsRequest(`/${encodeURIComponent(topic.id)}`, { method: 'DELETE' })
+      setTopics((current) => current.filter((item) => item.id !== topic.id))
+      if (topicFilter === topic.id) setTopicFilter('')
+      setEntries((current) => current.map((entry) =>
+        entry.topic_id === topic.id ? { ...entry, topic_id: null } : entry,
+      ))
+    } catch (requestError) {
+      setTopicError(requestError instanceof Error ? requestError.message : 'Could not delete the topic.')
+    }
+  }
+
+  const topicNames = new Map(topics.map((topic) => [topic.id, topic.name]))
+  const visibleEntries = entries.filter((entry) =>
+    (!dayFilter || localDateString(new Date(entry.started_at * 1000)) === dayFilter)
+      && (!topicFilter || (entry.topic_id ?? 'none') === topicFilter),
+  )
+  const totalSeconds = visibleEntries.reduce(
+    (total, entry) => total + (entry.ended_at === null ? 0 : entry.ended_at - entry.started_at),
+    0,
+  )
+
+  return (
+    <section className="dashboard hours-page">
+      <div className="dashboard-heading">
+        <div>
+          <p className="dashboard-eyebrow">YOUR STUDYSPACE</p>
+          <h1>Hours</h1>
+          <p className="dashboard-description">Total: {formatDuration(totalSeconds)}</p>
+        </div>
+        <div className="hours-actions">
+          <button className="text-action" onClick={openTopics} type="button">Topics</button>
+          <button className="add-shortcut-button" onClick={() => openEditor()} type="button">
+            <Icon name="plus" size={17} /> Add hours
+          </button>
+        </div>
+      </div>
+      {error && <p className="global-error" role="alert">{error}</p>}
+      {loading ? (
+        <div className="shortcuts-message">Loading your hours…</div>
+      ) : entries.length === 0 ? (!error && (
+        <div className="empty-shortcuts">
+          <span className="empty-shortcuts-icon"><Icon name="clock" size={22} /></span>
+          <h2>No hours yet</h2>
+        </div>
+      )) : (
+        <>
+          <div className="hours-filter">
+            <label>
+              Day
+              <input onChange={(event) => setDayFilter(event.target.value)} type="date" value={dayFilter} />
+            </label>
+            {dayFilter && (
+              <button className="text-action" onClick={() => setDayFilter('')} type="button">All days</button>
+            )}
+            {topics.length > 0 && (
+              <label>
+                Topic
+                <select onChange={(event) => setTopicFilter(event.target.value)} value={topicFilter}>
+                  <option value="">All topics</option>
+                  {topics.map((topic) => (
+                    <option key={topic.id} value={topic.id}>{topic.name}</option>
+                  ))}
+                  <option value="none">No topic</option>
+                </select>
+              </label>
+            )}
+          </div>
+          {visibleEntries.length === 0 ? (
+            <div className="shortcuts-message">No hours found.</div>
+          ) : (
+            <ul aria-label="Your time entries" className="hours-list">
+              {visibleEntries.map((entry) => (
+                <li className="hours-entry" key={entry.id}>
+                  <div className="hours-entry-copy">
+                    <div className="hours-entry-title">
+                      <strong>{formatEntryDate(entry.started_at)}</strong>
+                      {entry.topic_id && <span className="hours-entry-topic">{topicNames.get(entry.topic_id)}</span>}
+                    </div>
+                    <span>{formatEntryTimes(entry)}</span>
+                  </div>
+                  {entry.ended_at === null ? (
+                    <button className="hours-end-button" onClick={() => void endEntryNow(entry)} type="button">
+                      End now
+                    </button>
+                  ) : (
+                    <span className="hours-entry-duration">{formatDuration(entry.ended_at - entry.started_at)}</span>
+                  )}
+                  <button
+                    aria-label={`Edit entry from ${formatEntryDate(entry.started_at)}, ${formatEntryTimes(entry)}`}
+                    className="calendar-item-button"
+                    onClick={() => openEditor(entry)}
+                    title="Edit"
+                    type="button"
+                  >
+                    <Icon name="edit" size={15} />
+                  </button>
+                  <button
+                    aria-label={`Delete entry from ${formatEntryDate(entry.started_at)}, ${formatEntryTimes(entry)}`}
+                    className="calendar-item-button calendar-item-delete"
+                    onClick={() => void removeEntry(entry)}
+                    title="Delete"
+                    type="button"
+                  >
+                    <Icon name="trash" size={15} />
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+        </>
+      )}
+
+      {draft && (
+        <div
+          className="auth-overlay"
+          onMouseDown={(event) => {
+            if (event.target === event.currentTarget) setDraft(null)
+          }}
+        >
+          <section aria-labelledby="hours-editor-title" aria-modal="true" className="auth-dialog" role="dialog">
+            <button aria-label="Close" className="auth-close" onClick={() => setDraft(null)} type="button">×</button>
+            <span className="university-icon"><Icon name="clock" size={19} /></span>
+            <p className="auth-eyebrow">YOUR STUDYSPACE</p>
+            <h1 id="hours-editor-title">{draft.id ? 'Edit hours' : 'Add hours'}</h1>
+            <form className="auth-form" onSubmit={submitEntry}>
+              <label>
+                <span className="required-label">Day <Icon name="required" size={11} /></span>
+                <input
+                  max="9999-12-30"
+                  min="1970-01-02"
+                  onChange={(event) => setDraft({ ...draft, day: event.target.value })}
+                  required
+                  type="date"
+                  value={draft.day}
+                />
+              </label>
+              <div className="hours-form-times">
+                <label>
+                  <span className="required-label">Start <Icon name="required" size={11} /></span>
+                  <input
+                    autoFocus
+                    onChange={(event) => setDraft({ ...draft, start: event.target.value })}
+                    required
+                    type="time"
+                    value={draft.start}
+                  />
+                </label>
+                <label>
+                  End
+                  <input
+                    onChange={(event) => setDraft({ ...draft, end: event.target.value, extraDays: 0 })}
+                    type="time"
+                    value={draft.end}
+                  />
+                </label>
+              </div>
+              {draft.day && draft.start && draft.end && draftEndDay(draft) !== draft.day && (
+                <p className="hours-form-note" role="status">Ends on {formatCalendarDate(draftEndDay(draft))}</p>
+              )}
+              <label className="course-select">
+                Topic
+                <select onChange={(event) => setDraft({ ...draft, topicId: event.target.value })} value={draft.topicId}>
+                  <option value="">No topic</option>
+                  {topics.map((topic) => (
+                    <option key={topic.id} value={topic.id}>{topic.name}</option>
+                  ))}
+                </select>
+              </label>
+              {draftError && <p className="auth-error" role="alert">{draftError}</p>}
+              <button className="auth-submit" disabled={saving} type="submit">
+                {saving ? 'Saving…' : draft.id ? 'Save changes' : 'Add hours'}
+              </button>
+            </form>
+          </section>
+        </div>
+      )}
+
+      {topicsOpen && (
+        <div
+          className="auth-overlay"
+          onMouseDown={(event) => {
+            if (event.target === event.currentTarget) setTopicsOpen(false)
+          }}
+        >
+          <section aria-labelledby="hours-topics-title" aria-modal="true" className="auth-dialog" role="dialog">
+            <button aria-label="Close" className="auth-close" onClick={() => setTopicsOpen(false)} type="button">×</button>
+            <span className="university-icon"><Icon name="clock" size={19} /></span>
+            <p className="auth-eyebrow">YOUR STUDYSPACE</p>
+            <h1 id="hours-topics-title">Topics</h1>
+            <form className="auth-form" onSubmit={submitTopic}>
+              <label>
+                <span className="required-label">Name <Icon name="required" size={11} /></span>
+                <input
+                  autoFocus
+                  maxLength={64}
+                  onChange={(event) => setTopicName(event.target.value)}
+                  required
+                  value={topicName}
+                />
+              </label>
+              {topicError && <p className="auth-error" role="alert">{topicError}</p>}
+              <button className="auth-submit" disabled={topicSaving} type="submit">
+                {topicSaving ? 'Saving…' : 'Add topic'}
+              </button>
+            </form>
+            {topics.length > 0 && (
+              <ul aria-label="Your topics" className="hours-topics">
+                {topics.map((topic) => (
+                  <li key={topic.id}>
+                    <span>{topic.name}</span>
+                    <button
+                      aria-label={`Delete ${topic.name}`}
+                      className="calendar-item-button calendar-item-delete"
+                      onClick={() => void removeTopic(topic)}
+                      title="Delete"
+                      type="button"
+                    >
+                      <Icon name="trash" size={15} />
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </section>
+        </div>
+      )}
+    </section>
+  )
 }
 
 function App() {
@@ -584,20 +1006,6 @@ function App() {
   const [noteCourseId, setNoteCourseId] = useState('')
   const [tasks, setTasks] = useState<Task[]>([])
   const [calendarEvents, setCalendarEvents] = useState<CalendarEvent[]>([])
-  const [pdfs, setPdfs] = useState<PdfMetadata[]>([])
-  const [pdfsLoading, setPdfsLoading] = useState(() =>
-    window.location.pathname === '/pdfs' || workspacePageFromPath(window.location.pathname) === 'courses',
-  )
-  const [pdfError, setPdfError] = useState('')
-  const [pdfUploadBusy, setPdfUploadBusy] = useState(false)
-  const [pdfDragActive, setPdfDragActive] = useState(false)
-  const [pdfFileName, setPdfFileName] = useState('')
-  const [pdfCourseId, setPdfCourseId] = useState<string | null>(null)
-  const [selectedPdfId, setSelectedPdfId] = useState<string | null>(null)
-  const [pdfFullscreen, setPdfFullscreen] = useState(false)
-  const pdfViewerRef = useRef<HTMLDivElement>(null)
-  const pdfInputRef = useRef<HTMLInputElement>(null)
-  const pdfDragDepthRef = useRef(0)
   const [shortcutsLoading, setShortcutsLoading] = useState(() => user !== null)
   const [notesLoading, setNotesLoading] = useState(() => user !== null)
   const [tasksLoading, setTasksLoading] = useState(() => user !== null)
@@ -650,15 +1058,9 @@ function App() {
     let active = true
     const handlePopState = () => {
       const page = workspacePageFromPath(window.location.pathname)
-      const previousPage = activePageRef.current
       activePageRef.current = page
-      if (page !== previousPage && (page === 'pdfs' || page === 'courses')) {
-        setPdfsLoading(true)
-        setPdfError('')
-      }
       setActivePage(page)
       setSelectedCourseId(courseIdFromPath(window.location.pathname))
-      setPdfCourseId(null)
     }
     window.addEventListener('popstate', handlePopState)
 
@@ -669,7 +1071,7 @@ function App() {
         setUser(currentUser ?? null)
         cacheUser(currentUser ?? null)
         const destination = currentUser
-          ? ['/', '/notes', '/calendar', '/pdfs', '/notifications', '/courses'].includes(window.location.pathname)
+          ? ['/', '/notes', '/calendar', '/hours', '/notifications', '/courses'].includes(window.location.pathname)
             || window.location.pathname.startsWith('/courses/')
             ? window.location.pathname
             : '/'
@@ -787,31 +1189,6 @@ function App() {
     }
   }, [])
 
-  useEffect(() => {
-    if (!user || (activePage !== 'pdfs' && activePage !== 'courses')) return
-    let active = true
-    void pdfsRequest()
-      .then((result) => {
-        if (!active) return
-        const nextPdfs = result.pdfs ?? []
-        setPdfs(nextPdfs)
-        setSelectedPdfId((selectedId) =>
-          nextPdfs.some((pdf) => pdf.id === selectedId) ? selectedId : nextPdfs[0]?.id ?? null,
-        )
-      })
-      .catch((requestError: unknown) => {
-        if (active) {
-          setPdfError(requestError instanceof Error ? requestError.message : 'Could not load PDFs.')
-        }
-      })
-      .finally(() => {
-        if (active) setPdfsLoading(false)
-      })
-    return () => {
-      active = false
-    }
-  }, [activePage, user])
-
   async function submitAuth(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     setError('')
@@ -913,10 +1290,6 @@ function App() {
       setNotes([])
       setTasks([])
       setCalendarEvents([])
-      setPdfs([])
-      setSelectedPdfId(null)
-      setPdfCourseId(null)
-      setPdfError('')
       setTaskDraft('')
       setSearch('')
       setUniversityTokenStatus({ enabled: false, saved: false, updated_at: null })
@@ -966,19 +1339,15 @@ function App() {
   }
 
   async function removeCourse(course: Course) {
-    if (!window.confirm(`Delete "${course.name}"? Its notes, PDFs, shortcuts, and calendar items will be kept without a course.`)) return
+    if (!window.confirm(`Delete "${course.name}"? Its notes, shortcuts, and calendar items will be kept without a course.`)) return
     setCourseError('')
     try {
       await coursesRequest(`/${encodeURIComponent(course.id)}`, { method: 'DELETE' })
       setCourses((current) => current.filter((item) => item.id !== course.id))
-      setPdfCourseId((current) => current === course.id ? '' : current)
       setShortcuts((current) => current.map((item) =>
         item.course_id === course.id ? { ...item, course_id: null } : item,
       ))
       setNotes((current) => current.map((item) =>
-        item.course_id === course.id ? { ...item, course_id: null } : item,
-      ))
-      setPdfs((current) => current.map((item) =>
         item.course_id === course.id ? { ...item, course_id: null } : item,
       ))
       setCalendarEvents((current) => current.map((item) =>
@@ -999,21 +1368,18 @@ function App() {
     const path = `/courses/${encodeURIComponent(course.id)}`
     if (window.location.pathname !== path) window.history.pushState(null, '', path)
     setSelectedCourseId(course.id)
-    setPdfCourseId(null)
     setActivePage('courses')
   }
 
   function showCourseList() {
     if (window.location.pathname !== '/courses') window.history.pushState(null, '', '/courses')
     setSelectedCourseId(null)
-    setPdfCourseId(null)
   }
 
   function openUnassignedMaterials() {
     const path = '/courses/unassigned'
     if (window.location.pathname !== path) window.history.pushState(null, '', path)
     setSelectedCourseId('unassigned')
-    setPdfCourseId(null)
     setActivePage('courses')
   }
 
@@ -1021,7 +1387,6 @@ function App() {
     const path = '/courses/all'
     if (window.location.pathname !== path) window.history.pushState(null, '', path)
     setSelectedCourseId('all')
-    setPdfCourseId(null)
     setActivePage('courses')
   }
 
@@ -1203,119 +1568,15 @@ function App() {
       : page === 'courses' ? '/courses'
       : page === 'notes' ? '/notes'
         : page === 'calendar' ? '/calendar'
-          : page === 'pdfs' ? '/pdfs' : '/notifications'
+          : page === 'hours' ? '/hours' : '/notifications'
     if (window.location.pathname !== path) {
       window.history.pushState(null, '', path)
     }
     setSelectedCourseId(null)
-    if (page === 'courses') setPdfCourseId(null)
-    if ((page === 'pdfs' || page === 'courses') && activePageRef.current !== page) {
-      setPdfsLoading(true)
-      setPdfError('')
-    }
     activePageRef.current = page
     setActivePage(page)
     setNotificationDropdownOpen(false)
   }
-
-  async function uploadPdfFiles(
-    files: File[],
-    courseId: string | null = pdfCourseId ?? selectedCourseForItems,
-  ) {
-    if (files.length === 0) {
-      setPdfError('Choose or drop a PDF file to upload.')
-      return
-    }
-    if (files.some((file) => !file.name.toLowerCase().endsWith('.pdf'))) {
-      setPdfError('Only PDF files can be uploaded.')
-      return
-    }
-    if (files.some((file) => file.size > 5_000_000)) {
-      setPdfError('PDFs cannot be larger than 5 MB.')
-      return
-    }
-    setPdfError('')
-    setPdfUploadBusy(true)
-    const uploadedPdfs: PdfMetadata[] = []
-    try {
-      for (const file of files) {
-        const result = await pdfsRequest(file, courseId)
-        const uploadedPdf = result.pdf
-        if (!uploadedPdf) throw new Error('The server did not return the uploaded PDF.')
-        uploadedPdfs.push(uploadedPdf)
-      }
-    } catch (requestError) {
-      setPdfError(requestError instanceof Error ? requestError.message : 'Could not upload the PDF.')
-    } finally {
-      if (uploadedPdfs.length > 0) {
-        setPdfs((current) => [...uploadedPdfs.slice().reverse(), ...current])
-        setSelectedPdfId(uploadedPdfs[uploadedPdfs.length - 1].id)
-        if (pdfInputRef.current) pdfInputRef.current.value = ''
-        setPdfFileName('')
-      }
-      setPdfUploadBusy(false)
-    }
-  }
-
-  async function deletePdf(pdf: PdfMetadata) {
-    if (!window.confirm(`Delete "${pdf.filename}"? This will permanently remove it from your account.`)) return
-    setPdfError('')
-    try {
-      await deletePdfRequest(pdf.id)
-      const remainingPdfs = pdfs.filter((item) => item.id !== pdf.id)
-      setPdfs(remainingPdfs)
-      if (selectedPdfId === pdf.id) setSelectedPdfId(remainingPdfs[0]?.id ?? null)
-    } catch (requestError) {
-      setPdfError(requestError instanceof Error ? requestError.message : 'Could not delete the PDF.')
-    }
-  }
-
-  async function changePdfCourse(pdf: PdfMetadata, courseId: string) {
-    setPdfError('')
-    try {
-      const result = await updatePdfCourseRequest(pdf.id, courseId || null)
-      const updatedPdf = result.pdf
-      if (!updatedPdf) throw new Error('The server did not return the updated PDF.')
-      setPdfs((current) => current.map((item) => item.id === pdf.id ? updatedPdf : item))
-    } catch (requestError) {
-      setPdfError(requestError instanceof Error ? requestError.message : 'Could not update the PDF course.')
-    }
-  }
-
-  function openPdf(pdf: PdfMetadata) {
-    setSelectedPdfId(pdf.id)
-    navigateTo('pdfs')
-  }
-
-  function handlePdfDrop(event: React.DragEvent<HTMLElement>) {
-    event.preventDefault()
-    pdfDragDepthRef.current = 0
-    setPdfDragActive(false)
-    if (pdfUploadBusy) return
-    const droppedPdfs = Array.from(event.dataTransfer.files)
-    void uploadPdfFiles(droppedPdfs)
-  }
-
-  async function togglePdfFullscreen() {
-    const viewer = pdfViewerRef.current
-    if (!viewer) return
-    try {
-      if (document.fullscreenElement === viewer) {
-        await document.exitFullscreen()
-      } else {
-        await viewer.requestFullscreen()
-      }
-      setPdfFullscreen(document.fullscreenElement === viewer)
-    } catch (requestError) {
-      setPdfError(requestError instanceof Error ? requestError.message : 'Could not open the PDF fullscreen.')
-    }
-  }
-
-  useEffect(() => {
-    const syncFullscreen = () => setPdfFullscreen(document.fullscreenElement === pdfViewerRef.current)
-    document.addEventListener('fullscreenchange', syncFullscreen)
-    return () => document.removeEventListener('fullscreenchange', syncFullscreen)
-  }, [])
 
   function openCalendarEditor(event?: CalendarEvent, date = selectedCalendarDate) {
     setEditingCalendarEventId(event?.id ?? null)
@@ -1428,18 +1689,15 @@ function App() {
   const visibleCourseId = viewingUnassigned ? null : selectedCourse?.id
   const courseNotes = viewingAllMaterials ? notes : notes.filter((note) => note.course_id === visibleCourseId)
   const courseShortcuts = viewingAllMaterials ? shortcuts : shortcuts.filter((shortcut) => shortcut.course_id === visibleCourseId)
-  const coursePdfs = viewingAllMaterials ? pdfs : pdfs.filter((pdf) => pdf.course_id === visibleCourseId)
   const courseCalendarEvents = viewingAllMaterials ? calendarEvents : calendarEvents.filter((event) => event.course_id === visibleCourseId)
   const unassignedCount = [
     shortcuts.filter((item) => item.course_id === null).length,
     notes.filter((item) => item.course_id === null).length,
-    pdfs.filter((item) => item.course_id === null).length,
     calendarEvents.filter((item) => item.course_id === null).length,
   ].reduce((total, count) => total + count, 0)
   const calendarReminders = getCalendarReminders(calendarEvents, calendarToday)
   const calendarDates = getCalendarMonthDates(calendarMonth)
   const selectedDateEvents = calendarEvents.filter((event) => eventOccursOnDate(event, selectedCalendarDate))
-  const selectedPdf = pdfs.find((pdf) => pdf.id === selectedPdfId) ?? null
   if (!authChecked) {
     return (
       <main className="auth-page" role="status">
@@ -1455,9 +1713,6 @@ function App() {
           <div className="auth-brand-mark"><span /></div>
           <p className="auth-eyebrow">YOUR STUDYSPACE</p>
           <h1 id="auth-title">{mode === 'login' ? 'Welcome back' : 'Create your account'}</h1>
-          <p className="auth-subtitle">
-            {mode === 'login' ? 'Log in to continue to your workspace.' : 'Set up an account for your workspace.'}
-          </p>
           <form className="auth-form" onSubmit={submitAuth}>
             {mode === 'register' && (
               <label>
@@ -1563,13 +1818,14 @@ function App() {
             <span>Calendar</span>
           </button>
           <button
-            aria-current={activePage === 'pdfs' ? 'page' : undefined}
-            className={`sidebar-nav-item ${activePage === 'pdfs' ? 'sidebar-nav-item-active' : ''}`}
-            onClick={() => navigateTo('pdfs')}
+            aria-label="Hours"
+            aria-current={activePage === 'hours' ? 'page' : undefined}
+            className={`sidebar-nav-item ${activePage === 'hours' ? 'sidebar-nav-item-active' : ''}`}
+            onClick={() => navigateTo('hours')}
             type="button"
           >
-            <Icon name="pdf" size={17} />
-            <span>PDFs</span>
+            <Icon name="clock" size={17} />
+            <span>Hours</span>
           </button>
         </nav>
       </aside>
@@ -1581,7 +1837,7 @@ function App() {
               {activePage === 'notes' ? 'Notes'
                 : activePage === 'courses' ? (viewingAllMaterials ? 'All materials' : viewingUnassigned ? 'Unassigned materials' : selectedCourse?.name ?? 'Courses')
                 : activePage === 'calendar' ? 'Calendar'
-                  : activePage === 'pdfs' ? 'PDFs'
+                  : activePage === 'hours' ? 'Hours'
                   : activePage === 'notifications' ? 'Notifications' : 'Overview'}
             </strong>
           </div>
@@ -1617,7 +1873,7 @@ function App() {
                     <span>{calendarReminders.length}</span>
                   </div>
                   {calendarReminders.length === 0 ? (
-                    <p className="notification-empty">No upcoming reminders. Set reminders on calendar items to see them here.</p>
+                    <p className="notification-empty">No upcoming reminders.</p>
                   ) : (
                     <ul>
                       {calendarReminders.slice(0, 5).map((reminder) => (
@@ -1683,13 +1939,6 @@ function App() {
                         ? 'All materials'
                         : viewingUnassigned ? 'Unassigned materials' : selectedCourse?.name}
                     </h1>
-                    <p className="dashboard-description">
-                      {viewingAllMaterials
-                        ? 'Every note, PDF, website, and calendar item in your workspace.'
-                        : viewingUnassigned
-                          ? 'Materials not yet organized into a course.'
-                          : 'Notes, PDFs, websites, and calendar items for this course.'}
-                    </p>
                   </div>
                   <div className="course-page-actions">
                     {selectedCourse && (
@@ -1710,7 +1959,6 @@ function App() {
                 <section aria-label="Add study materials" className="course-add-materials">
                   <div className="course-add-materials-heading">
                     <h2>Add study material</h2>
-                    <p>{selectedCourse ? `Add new items to ${selectedCourse.name}, or choose another course in each form.` : 'Choose a course in each form, or leave items unassigned.'}</p>
                   </div>
                   <div className="course-add-material-actions">
                     <button className="course-add-material-button" onClick={() => openNoteEditor()} type="button">
@@ -1722,36 +1970,9 @@ function App() {
                     <button className="course-add-material-button" onClick={() => openCalendarEditor()} type="button">
                       <Icon name="calendar" size={16} /> Add calendar item
                     </button>
-                    <CourseSelect
-                      courses={courses}
-                      onChange={setPdfCourseId}
-                      value={pdfCourseId ?? selectedCourseForItems ?? ''}
-                    />
-                    <button
-                      className="course-add-material-button"
-                      disabled={pdfUploadBusy}
-                      onClick={() => pdfInputRef.current?.click()}
-                      type="button"
-                    >
-                      <Icon name="pdf" size={16} /> {pdfUploadBusy ? 'Uploading…' : 'Upload PDF'}
-                    </button>
-                    <input
-                      accept="application/pdf,.pdf"
-                      aria-label="Choose a PDF to add to your course"
-                      className="course-pdf-input"
-                      disabled={pdfUploadBusy}
-                      onChange={(event) => {
-                        const files = Array.from(event.target.files ?? [])
-                        void uploadPdfFiles(files, pdfCourseId ?? selectedCourseForItems)
-                        event.currentTarget.value = ''
-                      }}
-                      ref={pdfInputRef}
-                      type="file"
-                    />
                   </div>
                 </section>
-                {pdfError && <p className="global-error" role="alert">{pdfError}</p>}
-                {coursesLoading || pdfsLoading ? (
+                {coursesLoading ? (
                   <div className="shortcuts-message">Loading your course materials…</div>
                 ) : (
                   <div className="course-material-sections">
@@ -1763,19 +1984,6 @@ function App() {
                             <button className="course-material-item" key={note.id} onClick={() => openNoteEditor(note)} type="button">
                               <Icon name="notes" size={17} />
                               <span><strong>{note.title}</strong><small>{note.content.trim() || 'No note content'}</small></span>
-                            </button>
-                          ))}
-                        </div>
-                      )}
-                    </section>
-                    <section className="course-material-section">
-                      <h2>PDFs <span>{coursePdfs.length}</span></h2>
-                      {coursePdfs.length === 0 ? <p>No PDFs in this course.</p> : (
-                        <div className="course-material-list">
-                          {coursePdfs.map((pdf) => (
-                            <button className="course-material-item" key={pdf.id} onClick={() => openPdf(pdf)} type="button">
-                              <Icon name="pdf" size={17} />
-                              <span><strong>{pdf.filename}</strong><small>{formatFileSize(pdf.size_bytes)}</small></span>
                             </button>
                           ))}
                         </div>
@@ -1832,7 +2040,6 @@ function App() {
                   <div>
                     <p className="dashboard-eyebrow">YOUR STUDYSPACE</p>
                     <h1>Courses</h1>
-                    <p className="dashboard-description">Organize notes, PDFs, websites, and calendar items by subject.</p>
                   </div>
                   <button className="add-shortcut-button" onClick={() => openCourseEditor()} type="button">
                     <Icon name="plus" size={17} /> Add course
@@ -1841,7 +2048,6 @@ function App() {
                 <section aria-label="Add study materials" className="course-add-materials">
                   <div className="course-add-materials-heading">
                     <h2>Add study material</h2>
-                    <p>Start here to add notes, PDFs, websites, or calendar items to your studyspace.</p>
                   </div>
                   <div className="course-add-material-actions">
                     <button className="course-add-material-button" onClick={() => openNoteEditor()} type="button">
@@ -1853,45 +2059,21 @@ function App() {
                     <button className="course-add-material-button" onClick={() => openCalendarEditor()} type="button">
                       <Icon name="calendar" size={16} /> Add calendar item
                     </button>
-                    <CourseSelect courses={courses} onChange={setPdfCourseId} value={pdfCourseId ?? ''} />
-                    <button
-                      className="course-add-material-button"
-                      disabled={pdfUploadBusy}
-                      onClick={() => pdfInputRef.current?.click()}
-                      type="button"
-                    >
-                      <Icon name="pdf" size={16} /> {pdfUploadBusy ? 'Uploading…' : 'Upload PDF'}
-                    </button>
-                    <input
-                      accept="application/pdf,.pdf"
-                      aria-label="Choose a PDF to add to your studyspace"
-                      className="course-pdf-input"
-                      disabled={pdfUploadBusy}
-                      onChange={(event) => {
-                        const files = Array.from(event.target.files ?? [])
-                        void uploadPdfFiles(files, pdfCourseId)
-                        event.currentTarget.value = ''
-                      }}
-                      ref={pdfInputRef}
-                      type="file"
-                    />
                   </div>
                 </section>
-                {pdfError && <p className="global-error" role="alert">{pdfError}</p>}
-                {coursesLoading || pdfsLoading ? (
+                {coursesLoading ? (
                   <div className="shortcuts-message">Loading your courses…</div>
                 ) : (
                   <div className="course-grid">
                     <button className="course-card unassigned-course-card" onClick={openAllMaterials} type="button">
                       <span className="course-card-color" />
                       <strong>All materials</strong>
-                      <small>{shortcuts.length + notes.length + pdfs.length + calendarEvents.length} items</small>
+                      <small>{shortcuts.length + notes.length + calendarEvents.length} items</small>
                     </button>
                     {courses.map((course) => {
                       const count = [
                         shortcuts.filter((item) => item.course_id === course.id).length,
                         notes.filter((item) => item.course_id === course.id).length,
-                        pdfs.filter((item) => item.course_id === course.id).length,
                         calendarEvents.filter((item) => item.course_id === course.id).length,
                       ].reduce((total, amount) => total + amount, 0)
                       return (
@@ -1916,7 +2098,7 @@ function App() {
                       <small>{unassignedCount} {unassignedCount === 1 ? 'item' : 'items'}</small>
                     </button>
                     {courses.length === 0 && unassignedCount === 0 && (
-                      <p className="course-list-empty">Create a course to start organizing your study materials.</p>
+                      <p className="course-list-empty">No courses yet.</p>
                     )}
                   </div>
                 )}
@@ -1929,7 +2111,6 @@ function App() {
               <div>
                 <p className="dashboard-eyebrow">YOUR STUDYSPACE</p>
                 <h1>Your shortcuts</h1>
-                <p className="dashboard-description">Your important websites, together in one place.</p>
               </div>
               <button
                 className="add-shortcut-button"
@@ -1948,8 +2129,7 @@ function App() {
             ) : shortcuts.length === 0 ? (
               <div className="empty-shortcuts">
                 <span className="empty-shortcuts-icon"><Icon name="external" size={22} /></span>
-                <h2>Make this space yours</h2>
-                <p>Add the websites you use for studying. They’ll be ready here whenever you need them.</p>
+                <h2>No shortcuts yet</h2>
                 <button className="add-shortcut-button" onClick={() => openShortcutEditor()} type="button">
                   <Icon name="plus" size={17} /> Add your first shortcut
                 </button>
@@ -2022,7 +2202,7 @@ function App() {
               {tasksLoading ? (
                 <div className="shortcuts-message">Loading your tasks…</div>
               ) : tasks.length === 0 ? (
-                <p className="task-list-empty">Your tasks will appear here. Add one to get started.</p>
+                <p className="task-list-empty">No tasks yet.</p>
               ) : (
                 <ul className="task-list">
                   {tasks.map((task) => (
@@ -2064,7 +2244,7 @@ function App() {
               {notesLoading ? (
                 <div className="shortcuts-message">Loading your notes…</div>
               ) : notes.filter((note) => note.pinned).length === 0 ? (
-                <p className="pinned-notes-empty">Pin notes to keep them close on your dashboard.</p>
+                <p className="pinned-notes-empty">No pinned notes.</p>
               ) : (
                 <div className="notes-grid pinned-notes-grid">
                   {notes.filter((note) => note.pinned).map((note) => (
@@ -2086,13 +2266,14 @@ function App() {
               )}
             </section>
           </section>
+        ) : activePage === 'hours' ? (
+          <HoursPage />
         ) : activePage === 'notes' ? (
           <section className="dashboard notes-page">
             <div className="dashboard-heading">
               <div>
                 <p className="dashboard-eyebrow">YOUR STUDYSPACE</p>
                 <h1>Notes</h1>
-                <p className="dashboard-description">Keep study notes organized and pin the important ones to your dashboard.</p>
               </div>
               <button className="add-shortcut-button" onClick={() => openNoteEditor()} type="button">
                 <Icon name="plus" size={17} /> New note
@@ -2104,8 +2285,7 @@ function App() {
             ) : notes.length === 0 ? (
               <div className="empty-shortcuts">
                 <span className="empty-shortcuts-icon"><Icon name="notes" size={22} /></span>
-                <h2>Start your notes collection</h2>
-                <p>Create notes for lectures, revision, or anything you want to keep organized.</p>
+                <h2>No notes yet</h2>
                 <button className="add-shortcut-button" onClick={() => openNoteEditor()} type="button">
                   <Icon name="plus" size={17} /> Create your first note
                 </button>
@@ -2147,7 +2327,6 @@ function App() {
               <div>
                 <p className="dashboard-eyebrow">PLAN YOUR STUDY</p>
                 <h1>Calendar</h1>
-                <p className="dashboard-description">Keep tests, events, and weekly classes in one place.</p>
               </div>
               <button className="add-shortcut-button" onClick={() => openCalendarEditor()} type="button">
                 <Icon name="plus" size={17} /> Add event or class
@@ -2274,151 +2453,12 @@ function App() {
               </>
             )}
           </section>
-        ) : activePage === 'pdfs' ? (
-          <section
-            className={`dashboard pdfs-page ${pdfDragActive ? 'pdfs-page-drag-active' : ''}`}
-            onDragEnter={(event) => {
-              event.preventDefault()
-              if (pdfUploadBusy || !Array.from(event.dataTransfer.types).includes('Files')) return
-              pdfDragDepthRef.current += 1
-              setPdfDragActive(true)
-            }}
-            onDragLeave={(event) => {
-              event.preventDefault()
-              pdfDragDepthRef.current = Math.max(0, pdfDragDepthRef.current - 1)
-              if (pdfDragDepthRef.current === 0) setPdfDragActive(false)
-            }}
-            onDragOver={(event) => {
-              event.preventDefault()
-              if (event.dataTransfer.types.includes('Files')) event.dataTransfer.dropEffect = 'copy'
-            }}
-            onDrop={handlePdfDrop}
-          >
-            {pdfDragActive && <div aria-hidden="true" className="pdf-drop-overlay">Drop PDF files to upload</div>}
-            <div className="dashboard-heading">
-              <div>
-                <p className="dashboard-eyebrow">YOUR STUDYSPACE</p>
-                <h1>PDFs</h1>
-                <p className="dashboard-description">Upload and read your PDFs. Files are saved to your account.</p>
-              </div>
-              <form
-                className="pdf-upload-form"
-                onSubmit={(event) => {
-                  event.preventDefault()
-                  const file = pdfInputRef.current?.files?.[0]
-                  if (file) void uploadPdfFiles([file])
-                  else setPdfError('Choose or drop a PDF file to upload.')
-                }}
-              >
-                <label className="pdf-file-label">
-                  <span>{pdfUploadBusy ? 'Uploading…' : pdfFileName || 'Choose a PDF'}</span>
-                  <input
-                    accept="application/pdf,.pdf"
-                    aria-label="Choose a PDF to upload"
-                    disabled={pdfUploadBusy}
-                    onChange={(event) => setPdfFileName(event.target.files?.[0]?.name ?? '')}
-                    ref={pdfInputRef}
-                    type="file"
-                  />
-                </label>
-                <CourseSelect courses={courses} onChange={setPdfCourseId} value={pdfCourseId ?? selectedCourseForItems ?? ''} />
-                <button className="add-shortcut-button" disabled={pdfUploadBusy} type="submit">
-                  <Icon name="plus" size={17} /> Upload PDF
-                </button>
-              </form>
-            </div>
-            <p className="pdf-upload-help">Drop PDF files here or choose files to upload. Maximum 5 MB each.</p>
-            {pdfError && <p className="global-error" role="alert">{pdfError}</p>}
-            {pdfsLoading ? (
-              <div className="shortcuts-message">Loading your PDFs…</div>
-            ) : pdfs.length === 0 ? (
-              <div className="empty-shortcuts">
-                <span className="empty-shortcuts-icon"><Icon name="pdf" size={22} /></span>
-                <h2>No PDFs yet</h2>
-                <p>Upload a PDF to keep it available in your Studyspace.</p>
-              </div>
-            ) : (
-              <div className="pdf-library">
-                <div className="pdf-list" aria-label="Your PDFs">
-                  {pdfs.map((pdf) => (
-                    <article className={`pdf-card ${selectedPdfId === pdf.id ? 'pdf-card-active' : ''}`} key={pdf.id}>
-                      <button
-                        aria-current={selectedPdfId === pdf.id ? 'true' : undefined}
-                        className="pdf-card-open"
-                        onClick={() => setSelectedPdfId(pdf.id)}
-                        type="button"
-                      >
-                        <Icon name="pdf" size={19} />
-                        <span className="pdf-card-copy">
-                          <strong>{pdf.filename}</strong>
-                          <span>{formatFileSize(pdf.size_bytes)} · {new Date(pdf.uploaded_at * 1000).toLocaleDateString()}</span>
-                        </span>
-                      </button>
-                      <CourseSelect
-                        courses={courses}
-                        onChange={(courseId) => void changePdfCourse(pdf, courseId)}
-                        value={pdf.course_id ?? ''}
-                      />
-                      <a
-                        aria-label={`Download ${pdf.filename}`}
-                        className="pdf-download-button"
-                        href={`/api/pdfs/${encodeURIComponent(pdf.id)}/file?download=1`}
-                        title={`Download ${pdf.filename}`}
-                      >
-                        Download
-                      </a>
-                      <button
-                        aria-label={`Delete ${pdf.filename}`}
-                        className="pdf-delete-button"
-                        onClick={() => void deletePdf(pdf)}
-                        type="button"
-                      >
-                        Delete
-                      </button>
-                    </article>
-                  ))}
-                </div>
-                {selectedPdf && (
-                  <section aria-label={`PDF viewer: ${selectedPdf.filename}`} className="pdf-viewer" ref={pdfViewerRef}>
-                    <div className="pdf-viewer-toolbar">
-                      <h2 title={selectedPdf.filename}>{selectedPdf.filename}</h2>
-                      <div>
-                        <button className="pdf-viewer-action" onClick={() => void togglePdfFullscreen()} type="button">
-                          {pdfFullscreen ? 'Exit fullscreen' : 'Fullscreen'}
-                        </button>
-                        <a
-                          className="pdf-viewer-action"
-                          href={`/api/pdfs/${encodeURIComponent(selectedPdf.id)}/file?download=1`}
-                        >
-                          Download
-                        </a>
-                        <button
-                          aria-label={`Delete ${selectedPdf.filename}`}
-                          className="pdf-viewer-action pdf-viewer-action-delete"
-                          onClick={() => void deletePdf(selectedPdf)}
-                          type="button"
-                        >
-                          Delete
-                        </button>
-                      </div>
-                    </div>
-                    <iframe
-                      className="pdf-viewer-frame"
-                      src={`/api/pdfs/${encodeURIComponent(selectedPdf.id)}/file`}
-                      title={selectedPdf.filename}
-                    />
-                  </section>
-                )}
-              </div>
-            )}
-          </section>
         ) : (
           <section className="dashboard notifications-page">
             <div className="dashboard-heading">
               <div>
                 <p className="dashboard-eyebrow">YOUR STUDYSPACE</p>
                 <h1>Notifications</h1>
-                <p className="dashboard-description">Upcoming reminders from your calendar. These appear in the bell menu.</p>
               </div>
               <button className="text-action" onClick={() => navigateTo('calendar')} type="button">
                 Open calendar <Icon name="chevron" size={15} />
@@ -2431,7 +2471,6 @@ function App() {
               <div className="empty-shortcuts">
                 <span className="empty-shortcuts-icon"><Icon name="bell" size={22} /></span>
                 <h2>No upcoming reminders</h2>
-                <p>Add a reminder to an event or weekly class and it will appear here on the days before it occurs.</p>
                 <button className="add-shortcut-button" onClick={() => navigateTo('calendar')} type="button">
                   <Icon name="calendar" size={16} /> Go to calendar
                 </button>
@@ -2480,7 +2519,6 @@ function App() {
             <span className="university-icon"><Icon name="calendar" size={19} /></span>
             <p className="auth-eyebrow">YOUR STUDYSPACE</p>
             <h1 id="calendar-editor-title">{editingCalendarEventId ? 'Edit calendar item' : 'Add to calendar'}</h1>
-            <p className="auth-subtitle">Create a one-day event or a weekly class that repeats in a date range.</p>
             <form className="auth-form calendar-editor-form" onSubmit={submitCalendarEvent}>
               <label>
                 Type
@@ -2598,7 +2636,7 @@ function App() {
               )}
               <div className="calendar-date-range">
                 <label>
-                  Starts at <span className="optional-label">optional</span>
+                  Starts at
                   <input
                     onChange={(event) => setCalendarDraft((current) => ({ ...current, start_time: event.target.value || null }))}
                     type="time"
@@ -2606,7 +2644,7 @@ function App() {
                   />
                 </label>
                 <label>
-                  Ends at <span className="optional-label">optional</span>
+                  Ends at
                   <input
                     onChange={(event) => setCalendarDraft((current) => ({ ...current, end_time: event.target.value || null }))}
                     type="time"
@@ -2644,7 +2682,6 @@ function App() {
                 </div>
               </fieldset>
               {calendarEditorError && <p className="auth-error" role="alert">{calendarEditorError}</p>}
-              <p className="calendar-reminder-help">Reminders are shown in the bell menu and on the notifications page.</p>
               <button className="auth-submit" disabled={calendarSaving} type="submit">
                 {calendarSaving ? 'Saving…' : editingCalendarEventId ? 'Save changes' : 'Add to calendar'}
               </button>
@@ -2665,7 +2702,6 @@ function App() {
             <span className="university-icon"><Icon name="notes" size={19} /></span>
             <p className="auth-eyebrow">YOUR STUDYSPACE</p>
             <h1 id="note-editor-title">{editingNoteId ? 'Edit note' : 'New note'}</h1>
-            <p className="auth-subtitle">Notes are saved to your account and available when you sign in.</p>
             <form className="auth-form note-editor-form" onSubmit={submitNote}>
               <label>
                 Title
@@ -2712,7 +2748,6 @@ function App() {
             <span className="university-icon"><Icon name="notes" size={19} /></span>
             <p className="auth-eyebrow">YOUR STUDYSPACE</p>
             <h1 id="course-editor-title">{editingCourseId ? 'Edit course' : 'Add a course'}</h1>
-            <p className="auth-subtitle">Keep related study materials together by subject.</p>
             <form className="auth-form" onSubmit={submitCourse}>
               <label>
                 Course name
@@ -2760,7 +2795,6 @@ function App() {
             <span className="university-icon"><Icon name="key" size={19} /></span>
             <p className="auth-eyebrow">ACCOUNT INTEGRATION</p>
             <h1 id="university-token-title">University website token</h1>
-            <p className="auth-subtitle">Paste the token copied from your university website to keep it with your account.</p>
             <span className={`token-status ${universityTokenStatus.saved ? 'token-status-saved' : ''}`}>
               <span />
               {universityTokenStatus.saved ? 'Token saved' : universityTokenStatus.enabled ? 'Not connected' : 'Setup needed'}
@@ -2779,7 +2813,6 @@ function App() {
                   value={universityToken}
                 />
                 <div className="university-token-actions">
-                  <p>Encrypted before storage. A saved token cannot be viewed here.</p>
                   <div>
                     {universityTokenStatus.saved && (
                       <button
@@ -2853,9 +2886,6 @@ function App() {
             <div className="auth-brand-mark"><span /></div>
             <p className="auth-eyebrow">YOUR STUDYSPACE</p>
             <h1 id="shortcut-title">{editingShortcutId ? 'Edit shortcut' : 'Add a shortcut'}</h1>
-            <p className="auth-subtitle">
-              {editingShortcutId ? 'Update the name or website URL.' : 'Save a website you want quick access to.'}
-            </p>
             <form className="auth-form" onSubmit={submitShortcut}>
               <label>
                 Name

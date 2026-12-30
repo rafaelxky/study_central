@@ -1,6 +1,6 @@
 # Studyspace backend
 
-Rust HTTP API for Studyspace accounts, per-user website shortcuts and PDFs, and encrypted university-token storage. Built with Axum and SQLite.
+Rust HTTP API for Studyspace accounts, per-user website shortcuts, and encrypted university-token storage. Built with Axum and SQLite.
 
 ## Run
 
@@ -58,6 +58,13 @@ All endpoints are served under `/api`. Successful account creation and login set
 | `POST` | `/api/tasks` | Add a task with `{ "text": "..." }` |
 | `PATCH` | `/api/tasks/{id}` | Mark a task complete or incomplete with `{ "completed": true }` |
 | `DELETE` | `/api/tasks/{id}` | Remove a task owned by the signed-in user |
+| `GET` | `/api/time-topics` | List the signed-in user's time topics |
+| `POST` | `/api/time-topics` | Add a topic with `{ "name" }` |
+| `DELETE` | `/api/time-topics/{id}` | Delete a topic; its time entries are kept without a topic |
+| `GET` | `/api/time-entries` | List the signed-in user's time entries, newest first |
+| `POST` | `/api/time-entries` | Add a time entry with `{ "started_at", "ended_at", "topic_id" }`; times are in Unix seconds, and `ended_at` and `topic_id` may be `null` |
+| `PUT` | `/api/time-entries/{id}` | Replace a time entry's start, end, and topic |
+| `DELETE` | `/api/time-entries/{id}` | Delete a time entry owned by the signed-in user |
 | `GET` | `/api/calendar/events` | List the signed-in user's calendar events and classes |
 | `POST` | `/api/calendar/events` | Create a one-day event or weekly class with title, description, color, schedule, and reminder settings |
 | `PUT` | `/api/calendar/events/{id}` | Update a calendar item owned by the signed-in user |
@@ -65,10 +72,6 @@ All endpoints are served under `/api`. Successful account creation and login set
 | `GET` | `/api/integrations/university/token` | Return whether this user has a saved token and whether encrypted token storage is enabled |
 | `PUT` | `/api/integrations/university/token` | Save or replace the signed-in user's JWT with `{ "token": "..." }` |
 | `DELETE` | `/api/integrations/university/token` | Delete the signed-in user's saved JWT |
-| `GET` | `/api/pdfs` | List the signed-in user's PDF metadata |
-| `POST` | `/api/pdfs` | Upload a PDF as the raw request body with `Content-Type: application/pdf` and a percent-encoded `X-File-Name` header |
-| `DELETE` | `/api/pdfs/{id}` | Delete a PDF owned by the signed-in user and its stored content |
-| `GET` | `/api/pdfs/{id}/file` | View a PDF inline; add `?download=1` to download it |
 
 Shortcut responses include `id`, `name`, `url`, and `icon_data`. `icon_data` is a data URL when a supported favicon was found; otherwise it is `null`. Shortcut URLs without a scheme are treated as HTTPS. Duplicate URLs are rejected per account.
 
@@ -77,8 +80,6 @@ Calendar create/update requests use `event_type: "event"` with `schedule: "once"
 ## Security notes
 
 Passwords are hashed with Argon2id. Session tokens are random, stored in the database only as SHA-256 hashes, and sent in HttpOnly cookies. Shortcuts, notes, tasks, calendar events, and deletion operations are scoped to the authenticated user. Note titles are limited to 120 characters, note content to 50,000 characters, and task text to 300 characters. Calendar titles are limited to 120 characters, descriptions to 4,000 characters, reminders to 30 days, and class weekdays use ISO numbering (Monday=1 through Sunday=7).
-
-PDF uploads must have a `.pdf` filename, an `application/pdf` content type, and a PDF file signature; files are limited to 5 MB. PDF contents and metadata are stored in SQLite and all list/view/download/delete operations require authentication and are scoped to the signed-in user. The Nginx API proxy allows request bodies up to 6 MB so PDFs at the full size limit can be uploaded.
 
 University tokens are encrypted with AES-256-GCM before being written to SQLite. The encryption key comes from `JWT_ENCRYPTION_KEY` and is never stored in the database. The API never returns a saved token; it returns only whether one is saved and its update time. Tokens may be opaque values or JWTs; input is limited to 16 KB and cannot contain whitespace or control characters. The backend does not verify the token or use it to sign in to or navigate the university website.
 
