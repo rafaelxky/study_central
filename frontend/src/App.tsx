@@ -776,7 +776,6 @@ function HoursPage() {
     <section className="dashboard hours-page">
       <div className="dashboard-heading">
         <div>
-          <p className="dashboard-eyebrow">YOUR STUDYSPACE</p>
           <h1>Hours</h1>
           <p className="dashboard-description">Total: {formatDuration(totalSeconds)}</p>
         </div>
@@ -873,7 +872,6 @@ function HoursPage() {
           <section aria-labelledby="hours-editor-title" aria-modal="true" className="auth-dialog" role="dialog">
             <button aria-label="Close" className="auth-close" onClick={() => setDraft(null)} type="button">×</button>
             <span className="university-icon"><Icon name="clock" size={19} /></span>
-            <p className="auth-eyebrow">YOUR STUDYSPACE</p>
             <h1 id="hours-editor-title">{draft.id ? 'Edit hours' : 'Add hours'}</h1>
             <form className="auth-form" onSubmit={submitEntry}>
               <label>
@@ -938,7 +936,6 @@ function HoursPage() {
           <section aria-labelledby="hours-topics-title" aria-modal="true" className="auth-dialog" role="dialog">
             <button aria-label="Close" className="auth-close" onClick={() => setTopicsOpen(false)} type="button">×</button>
             <span className="university-icon"><Icon name="clock" size={19} /></span>
-            <p className="auth-eyebrow">YOUR STUDYSPACE</p>
             <h1 id="hours-topics-title">Topics</h1>
             <form className="auth-form" onSubmit={submitTopic}>
               <label>
@@ -1711,7 +1708,6 @@ function App() {
       <main className="auth-page">
         <section aria-labelledby="auth-title" className="auth-dialog">
           <div className="auth-brand-mark"><span /></div>
-          <p className="auth-eyebrow">YOUR STUDYSPACE</p>
           <h1 id="auth-title">{mode === 'login' ? 'Welcome back' : 'Create your account'}</h1>
           <form className="auth-form" onSubmit={submitAuth}>
             {mode === 'register' && (
@@ -1933,7 +1929,6 @@ function App() {
                     className="course-page-title"
                     style={selectedCourse ? { '--course-color': selectedCourse.color } as React.CSSProperties : undefined}
                   >
-                    <p className="dashboard-eyebrow">YOUR STUDYSPACE</p>
                     <h1>
                       {viewingAllMaterials
                         ? 'All materials'
@@ -2038,7 +2033,6 @@ function App() {
               <>
                 <div className="dashboard-heading">
                   <div>
-                    <p className="dashboard-eyebrow">YOUR STUDYSPACE</p>
                     <h1>Courses</h1>
                   </div>
                   <button className="add-shortcut-button" onClick={() => openCourseEditor()} type="button">
@@ -2109,7 +2103,6 @@ function App() {
           <section className="dashboard">
             <div className="dashboard-heading">
               <div>
-                <p className="dashboard-eyebrow">YOUR STUDYSPACE</p>
                 <h1>Your shortcuts</h1>
               </div>
               <button
@@ -2177,7 +2170,6 @@ function App() {
             <section className="task-list-section" aria-labelledby="task-list-title">
               <div className="section-heading">
                 <div>
-                  <p className="dashboard-eyebrow">STAY ON TRACK</p>
                   <h2 id="task-list-title">To-do list</h2>
                 </div>
                 {!tasksLoading && tasks.length > 0 && (
@@ -2234,7 +2226,6 @@ function App() {
             <section className="pinned-notes-section" aria-labelledby="pinned-notes-title">
               <div className="section-heading">
                 <div>
-                  <p className="dashboard-eyebrow">QUICK ACCESS</p>
                   <h2 id="pinned-notes-title">Pinned notes</h2>
                 </div>
                 <button className="text-action" onClick={() => navigateTo('notes')} type="button">
@@ -2272,7 +2263,6 @@ function App() {
           <section className="dashboard notes-page">
             <div className="dashboard-heading">
               <div>
-                <p className="dashboard-eyebrow">YOUR STUDYSPACE</p>
                 <h1>Notes</h1>
               </div>
               <button className="add-shortcut-button" onClick={() => openNoteEditor()} type="button">
@@ -2325,7 +2315,6 @@ function App() {
           <section className="dashboard calendar-page">
             <div className="dashboard-heading">
               <div>
-                <p className="dashboard-eyebrow">PLAN YOUR STUDY</p>
                 <h1>Calendar</h1>
               </div>
               <button className="add-shortcut-button" onClick={() => openCalendarEditor()} type="button">
@@ -2340,7 +2329,6 @@ function App() {
                 <section className="calendar-month" aria-label="Monthly calendar">
                   <div className="calendar-month-heading">
                     <div>
-                      <p className="dashboard-eyebrow">MONTH VIEW</p>
                       <h2>{calendarMonth.toLocaleDateString(undefined, { month: 'long', year: 'numeric' })}</h2>
                     </div>
                     <div className="calendar-month-actions">
@@ -2408,7 +2396,6 @@ function App() {
                 <section className="calendar-selected-day" aria-labelledby="selected-day-heading">
                   <div className="section-heading">
                     <div>
-                      <p className="dashboard-eyebrow">SCHEDULE</p>
                       <h2 id="selected-day-heading">{formatCalendarDate(selectedCalendarDate, { weekday: 'long', month: 'long', day: 'numeric' })}</h2>
                     </div>
                     <button className="text-action" onClick={() => openCalendarEditor(undefined, selectedCalendarDate)} type="button">
@@ -2457,7 +2444,6 @@ function App() {
           <section className="dashboard notifications-page">
             <div className="dashboard-heading">
               <div>
-                <p className="dashboard-eyebrow">YOUR STUDYSPACE</p>
                 <h1>Notifications</h1>
               </div>
               <button className="text-action" onClick={() => navigateTo('calendar')} type="button">
@@ -2517,7 +2503,6 @@ function App() {
           <section aria-labelledby="calendar-editor-title" aria-modal="true" className="auth-dialog calendar-editor-dialog" role="dialog">
             <button aria-label="Close" className="auth-close" onClick={() => setCalendarEditorOpen(false)} type="button">×</button>
             <span className="university-icon"><Icon name="calendar" size={19} /></span>
-            <p className="auth-eyebrow">YOUR STUDYSPACE</p>
             <h1 id="calendar-editor-title">{editingCalendarEventId ? 'Edit calendar item' : 'Add to calendar'}</h1>
             <form className="auth-form calendar-editor-form" onSubmit={submitCalendarEvent}>
               <label>
@@ -2700,7 +2685,6 @@ function App() {
           <section aria-labelledby="note-editor-title" aria-modal="true" className="auth-dialog note-editor-dialog" role="dialog">
             <button aria-label="Close" className="auth-close" onClick={() => setNoteEditorOpen(false)} type="button">×</button>
             <span className="university-icon"><Icon name="notes" size={19} /></span>
-            <p className="auth-eyebrow">YOUR STUDYSPACE</p>
             <h1 id="note-editor-title">{editingNoteId ? 'Edit note' : 'New note'}</h1>
             <form className="auth-form note-editor-form" onSubmit={submitNote}>
               <label>
@@ -2746,7 +2730,6 @@ function App() {
           <section aria-labelledby="course-editor-title" aria-modal="true" className="auth-dialog" role="dialog">
             <button aria-label="Close" className="auth-close" onClick={() => setCourseEditorOpen(false)} type="button">×</button>
             <span className="university-icon"><Icon name="notes" size={19} /></span>
-            <p className="auth-eyebrow">YOUR STUDYSPACE</p>
             <h1 id="course-editor-title">{editingCourseId ? 'Edit course' : 'Add a course'}</h1>
             <form className="auth-form" onSubmit={submitCourse}>
               <label>
@@ -2793,7 +2776,6 @@ function App() {
               ×
             </button>
             <span className="university-icon"><Icon name="key" size={19} /></span>
-            <p className="auth-eyebrow">ACCOUNT INTEGRATION</p>
             <h1 id="university-token-title">University website token</h1>
             <span className={`token-status ${universityTokenStatus.saved ? 'token-status-saved' : ''}`}>
               <span />
@@ -2884,7 +2866,6 @@ function App() {
               ×
             </button>
             <div className="auth-brand-mark"><span /></div>
-            <p className="auth-eyebrow">YOUR STUDYSPACE</p>
             <h1 id="shortcut-title">{editingShortcutId ? 'Edit shortcut' : 'Add a shortcut'}</h1>
             <form className="auth-form" onSubmit={submitShortcut}>
               <label>

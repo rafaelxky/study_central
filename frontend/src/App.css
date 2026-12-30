@@ -424,14 +424,6 @@
   margin-bottom: 30px;
 }
 
-.dashboard-eyebrow {
-  color: #a895e1;
-  font-size: 9px;
-  font-weight: 700;
-  letter-spacing: 1.4px;
-  margin: 0 0 10px;
-}
-
 .dashboard-heading h1 {
   color: #f1eff7;
   font-size: clamp(28px, 4vw, 40px);
@@ -900,10 +892,6 @@
   display: flex;
   justify-content: space-between;
   padding: 19px 21px;
-}
-
-.calendar-month-heading .dashboard-eyebrow {
-  margin-bottom: 5px;
 }
 
 .calendar-month-heading h2 {
@@ -1550,10 +1538,6 @@
   margin-bottom: 15px;
 }
 
-.section-heading .dashboard-eyebrow {
-  margin-bottom: 5px;
-}
-
 .section-heading h2 {
   color: #f0eef5;
   font-size: 19px;
@@ -1929,10 +1913,6 @@
   margin-bottom: 18px;
 }
 
-.university-token-dialog .auth-eyebrow {
-  margin-top: 0;
-}
-
 .university-token-dialog .token-status {
   margin-left: 0;
   margin-top: 12px;
@@ -1977,12 +1957,9 @@
   width: 12px;
 }
 
-.auth-eyebrow {
-  color: #a895e1;
-  font-size: 9px;
-  font-weight: 700;
-  letter-spacing: 1.3px;
-  margin: 20px 0 7px;
+.auth-dialog .university-icon + h1,
+.auth-dialog .auth-brand-mark + h1 {
+  margin-top: 18px;
 }
 
 .auth-dialog h1 {
