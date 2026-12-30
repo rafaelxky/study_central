@@ -252,6 +252,13 @@ struct SaveTimeGoalRequest {
     topic_id: Option<String>,
     period: String,
     minutes: i64,
+    #[serde(default)]
+    name: String,
+}
+
+#[derive(Deserialize)]
+struct CloseTimeGoalRequest {
+    closed_on: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -260,6 +267,8 @@ struct TimeGoalVersion {
     topic_id: Option<String>,
     period: String,
     minutes: i64,
+    name: String,
+    closed_on: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -473,6 +482,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             topic_id TEXT REFERENCES time_topics(id) ON DELETE CASCADE,
             period TEXT NOT NULL,
             minutes INTEGER NOT NULL,
+            name TEXT NOT NULL DEFAULT '',
+            closed_on TEXT,
             PRIMARY KEY (goal_id, from_date)
         )",
     )
@@ -494,6 +505,21 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     sqlx::query("CREATE INDEX IF NOT EXISTS grades_user ON grades(user_id, grade_date)")
         .execute(&pool)
         .await?;
+    for (column, definition) in [("name", "TEXT NOT NULL DEFAULT ''"), ("closed_on", "TEXT")] {
+        let exists: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM pragma_table_info('time_goals') WHERE name = ?",
+        )
+        .bind(column)
+        .fetch_one(&pool)
+        .await?;
+        if exists == 0 {
+            sqlx::query(&format!(
+                "ALTER TABLE time_goals ADD COLUMN {column} {definition}"
+            ))
+            .execute(&pool)
+            .await?;
+        }
+    }
     sqlx::query("CREATE INDEX IF NOT EXISTS time_goals_user ON time_goals(user_id)")
         .execute(&pool)
         .await?;
@@ -663,6 +689,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route(
             "/api/time-goals/{id}",
             axum::routing::put(update_time_goal).delete(delete_time_goal),
+        )
+        .route(
+            "/api/time-goals/{id}/closed",
+            axum::routing::put(close_time_goal),
         )
         .route(
             "/api/time-entries",
@@ -1815,7 +1845,15 @@ async fn validate_topic_ownership(
     Ok(())
 }
 
-type TimeGoalRow = (String, String, Option<String>, String, i64);
+type TimeGoalRow = (
+    String,
+    String,
+    Option<String>,
+    String,
+    i64,
+    String,
+    Option<String>,
+);
 
 async fn time_goals(
     pool: &SqlitePool,
@@ -1823,7 +1861,7 @@ async fn time_goals(
     goal_id: Option<&str>,
 ) -> Result<Vec<TimeGoal>, ApiError> {
     let rows = sqlx::query_as::<_, TimeGoalRow>(
-        "SELECT goal_id, from_date, topic_id, period, minutes FROM time_goals
+        "SELECT goal_id, from_date, topic_id, period, minutes, name, closed_on FROM time_goals
          WHERE user_id = ?1 AND (?2 IS NULL OR goal_id = ?2) ORDER BY goal_id, from_date",
     )
     .bind(user_id)
@@ -1832,12 +1870,14 @@ async fn time_goals(
     .await
     .map_err(ApiError::internal)?;
     let mut goals: Vec<TimeGoal> = Vec::new();
-    for (id, from_date, topic_id, period, minutes) in rows {
+    for (id, from_date, topic_id, period, minutes, name, closed_on) in rows {
         let version = TimeGoalVersion {
             from_date,
             topic_id,
             period,
             minutes,
+            name,
+            closed_on,
         };
         match goals.last_mut() {
             Some(goal) if goal.id == id => goal.versions.push(version),
@@ -1924,8 +1964,8 @@ async fn save_time_goal(
         .await
         .map_err(ApiError::internal)?;
     sqlx::query(
-        "INSERT INTO time_goals (goal_id, from_date, user_id, topic_id, period, minutes)
-         VALUES (?, ?, ?, ?, ?, ?)",
+        "INSERT INTO time_goals (goal_id, from_date, user_id, topic_id, period, minutes, name)
+         VALUES (?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(&goal_id)
     .bind(&request.from_date)
@@ -1933,6 +1973,7 @@ async fn save_time_goal(
     .bind(&request.topic_id)
     .bind(&request.period)
     .bind(request.minutes)
+    .bind(request.name.trim())
     .execute(&mut *transaction)
     .await
     .map_err(ApiError::internal)?;
@@ -1942,6 +1983,49 @@ async fn save_time_goal(
         .pop()
         .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "Goal not found."))?;
     let mut response = (status, Json(TimeGoalResponse { goal })).into_response();
+    response
+        .headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    Ok(response)
+}
+
+async fn close_time_goal(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    request: Result<Json<CloseTimeGoalRequest>, JsonRejection>,
+) -> Result<Response, ApiError> {
+    let user_id = authenticated_user_id(&state, &headers).await?;
+    let Json(request) = request.map_err(|_| {
+        ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "Request body must contain valid JSON.",
+        )
+    })?;
+    if let Some(date) = &request.closed_on {
+        if !valid_calendar_date(date) {
+            return Err(ApiError::new(
+                StatusCode::BAD_REQUEST,
+                "Goal closing date is invalid.",
+            ));
+        }
+    }
+    sqlx::query(
+        "UPDATE time_goals SET closed_on = ? WHERE goal_id = ? AND user_id = ?
+         AND from_date = (SELECT MAX(from_date) FROM time_goals WHERE goal_id = ?)",
+    )
+    .bind(&request.closed_on)
+    .bind(&id)
+    .bind(&user_id)
+    .bind(&id)
+    .execute(&state.pool)
+    .await
+    .map_err(ApiError::internal)?;
+    let goal = time_goals(&state.pool, &user_id, Some(&id))
+        .await?
+        .pop()
+        .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "Goal not found."))?;
+    let mut response = Json(TimeGoalResponse { goal }).into_response();
     response
         .headers_mut()
         .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
@@ -1983,6 +2067,10 @@ fn validate_time_goal(goal: &SaveTimeGoalRequest) -> Result<(), ApiError> {
     }
     if !valid_calendar_date(&goal.from_date) {
         return error("Goal start date is invalid.");
+    }
+    let name = goal.name.trim();
+    if name.chars().count() > 64 || name.chars().any(char::is_control) {
+        return error("Goal name must be 64 characters or fewer.");
     }
     Ok(())
 }
@@ -3329,6 +3417,7 @@ mod tests {
                 topic_id: None,
                 period: period.to_owned(),
                 minutes,
+                name: String::new(),
             })
         };
         assert!(check("total", 60_000, "2026-12-30").is_ok());

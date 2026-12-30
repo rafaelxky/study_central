@@ -63,8 +63,9 @@ All endpoints are served under `/api`. Successful account creation and login set
 | `PUT` | `/api/time-topics/{id}` | Rename a topic; topics with a `course_id` belong to a course and are renamed and removed through it |
 | `DELETE` | `/api/time-topics/{id}` | Delete a topic and its goals; its time entries are kept without a topic |
 | `GET` | `/api/time-goals` | List goals, each with its `versions` ordered by `from_date` (the last one is current) |
-| `POST` | `/api/time-goals` | Add a goal with `{ "topic_id", "period", "minutes", "from_date" }`; `period` is `total`, `daily`, `weekly`, or `monthly`, and a `null` topic covers all topics |
+| `POST` | `/api/time-goals` | Add a goal with `{ "name", "topic_id", "period", "minutes", "from_date" }`; `period` is `total`, `daily`, `weekly`, or `monthly`, and a `null` topic covers all topics |
 | `PUT` | `/api/time-goals/{id}` | Save a new version from `from_date`, replacing versions that start on or after it |
+| `PUT` | `/api/time-goals/{id}/closed` | Close a goal with `{ "closed_on": "YYYY-MM-DD" }`, or reopen it with `null` |
 | `DELETE` | `/api/time-goals/{id}` | Delete a goal and its history |
 | `GET` | `/api/grades` | List grades by date |
 | `POST` | `/api/grades` | Add a grade with `{ "course_id", "name", "grade", "grade_date" }`; `grade` is in hundredths of a point out of 20 (`1450` is 14.5), `name` may be empty, and the others may be `null` |

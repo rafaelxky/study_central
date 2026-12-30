@@ -8,6 +8,10 @@ export type GoalVersion = {
   topic_id: string | null
   period: GoalPeriod
   minutes: number
+  // Empty when the goal goes by its topic.
+  name: string
+  // Last day the version was active; null while it still is.
+  closed_on: string | null
 }
 
 // Versions are ordered by from_date; the last one is current.
@@ -61,18 +65,20 @@ function nextPeriodStart(period: GoalPeriod, start: string): string {
   return shiftDate(start, 1)
 }
 
-// Finished entries count on the day they started, as in the Hours totals.
-function finishedEntries(entries: GoalEntry[], topicId: string | null) {
-  return entries.flatMap((entry) =>
-    entry.ended_at === null || (topicId !== null && entry.topic_id !== topicId)
-      ? []
-      : [{ day: localDateString(new Date(entry.started_at * 1000)), seconds: entry.ended_at - entry.started_at }],
-  )
+// Finished entries count on the day they started, as in the Hours totals, until the goal is closed.
+function finishedEntries(entries: GoalEntry[], { topic_id: topicId, closed_on: closedOn }: GoalVersion) {
+  return entries
+    .flatMap((entry) =>
+      entry.ended_at === null || (topicId !== null && entry.topic_id !== topicId)
+        ? []
+        : [{ day: localDateString(new Date(entry.started_at * 1000)), seconds: entry.ended_at - entry.started_at }],
+    )
+    .filter((entry) => closedOn === null || entry.day <= closedOn)
 }
 
 function secondsByPeriod(version: GoalVersion, entries: GoalEntry[]): Map<string, number> {
   const totals = new Map<string, number>()
-  for (const { day, seconds } of finishedEntries(entries, version.topic_id)) {
+  for (const { day, seconds } of finishedEntries(entries, version)) {
     const start = periodStart(version.period, day)
     totals.set(start, (totals.get(start) ?? 0) + seconds)
   }
@@ -85,7 +91,7 @@ export function goalProgress(goal: Goal, entries: GoalEntry[], today: string): G
   if (version.period === 'total') {
     let seconds = 0
     let completedOn: string | null = null
-    const finished = finishedEntries(entries, version.topic_id).sort((a, b) => a.day.localeCompare(b.day))
+    const finished = finishedEntries(entries, version).sort((a, b) => a.day.localeCompare(b.day))
     for (const entry of finished) {
       seconds += entry.seconds
       if (completedOn === null && seconds >= targetSeconds) completedOn = entry.day
@@ -93,11 +99,13 @@ export function goalProgress(goal: Goal, entries: GoalEntry[], today: string): G
     return { seconds, targetSeconds, completed: completedOn !== null, completedOn, daysLeft: null }
   }
 
-  const start = periodStart(version.period, today)
+  // A closed goal shows the period it was closed in.
+  const lastDay = version.closed_on ?? today
+  const start = periodStart(version.period, lastDay)
   const seconds = secondsByPeriod(version, entries).get(start) ?? 0
   const end = nextPeriodStart(version.period, start)
   let daysLeft = 0
-  for (let day = today; day < end; day = shiftDate(day, 1)) daysLeft += 1
+  for (let day = lastDay; day < end; day = shiftDate(day, 1)) daysLeft += 1
   return { seconds, targetSeconds, completed: seconds >= targetSeconds, completedOn: null, daysLeft }
 }
 
@@ -107,12 +115,11 @@ export function goalHistory(goal: Goal, entries: GoalEntry[], today: string): Go
   goal.versions.forEach((version, index) => {
     if (version.period === 'total') return
     const totals = secondsByPeriod(version, entries)
-    const nextVersion = goal.versions[index + 1]
-    const limit = nextVersion && nextVersion.from_date < today ? nextVersion.from_date : today
-    let start = periodStart(version.period, version.from_date)
-    for (let next = nextPeriodStart(version.period, start); next <= limit; next = nextPeriodStart(version.period, start)) {
+    const targetSeconds = version.minutes * 60
+    const limit = [today, goal.versions[index + 1]?.from_date, version.closed_on]
+      .reduce<string>((earliest, day) => day && day < earliest ? day : earliest, today)
+    const addResult = (start: string, next: string) => {
       const seconds = totals.get(start) ?? 0
-      const targetSeconds = version.minutes * 60
       results.push({
         start,
         end: shiftDate(next, -1),
@@ -121,10 +128,25 @@ export function goalHistory(goal: Goal, entries: GoalEntry[], today: string): Go
         targetSeconds,
         completed: seconds >= targetSeconds,
       })
-      start = next
     }
+    let start = periodStart(version.period, version.from_date)
+    let next = nextPeriodStart(version.period, start)
+    while (next <= limit) {
+      addResult(start, next)
+      start = next
+      next = nextPeriodStart(version.period, start)
+    }
+    // The period a goal is closed in only counts if it was already completed.
+    if (version.closed_on !== null && (totals.get(start) ?? 0) >= targetSeconds) addResult(start, next)
   })
   return results.reverse()
+}
+
+// Reopening in the period a goal was closed in continues it. Later on it starts again from
+// today, so the time it was closed is not recorded as missed.
+export function continuesWhenReopened(goal: Goal, today: string): boolean {
+  const { closed_on: closedOn, period } = currentVersion(goal)
+  return closedOn === null || period === 'total' || periodStart(period, closedOn) === periodStart(period, today)
 }
 
 // An edit applies from the current period on, so results of past periods stay as they were.

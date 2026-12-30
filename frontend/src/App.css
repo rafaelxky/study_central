@@ -1229,6 +1229,24 @@
   padding: 11px 12px 13px 15px;
 }
 
+.goal-closed {
+  background: transparent;
+}
+
+.goal-closed .goal-heading strong,
+.goal-closed .hours-entry-topic,
+.goal-closed .goal-status > span:first-child {
+  color: #9294a1;
+}
+
+.goal-closed .goal-bar > span {
+  background: #777987;
+}
+
+.goal-close-button {
+  margin-right: 0;
+}
+
 .goal-heading {
   align-items: center;
   display: flex;
@@ -1387,24 +1405,6 @@ html:has(.hours-page) {
     padding: 0 8px;
   }
 
-  .goals-filters {
-    display: grid;
-    grid-template-columns: 1fr 1fr;
-  }
-
-  .goals-filters label {
-    align-items: stretch;
-    flex-direction: column;
-    gap: 5px;
-    min-width: 0;
-  }
-
-  .goals-filters .text-action {
-    align-self: end;
-    height: 34px;
-    justify-self: start;
-  }
-
   .goal-history li {
     grid-template-columns: minmax(0, 1fr) auto;
   }
@@ -1545,7 +1545,12 @@ html:has(.hours-page) {
   background: #352e4f;
 }
 
+.goals-filters {
+  margin-bottom: 14px;
+}
+
 .filter-menu {
+  width: fit-content;
   position: relative;
 }
 

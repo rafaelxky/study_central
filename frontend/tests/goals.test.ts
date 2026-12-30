@@ -1,13 +1,13 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { editFromDate, formatDurationInput, goalHistory, goalProgress, parseDuration, type Goal, type GoalPeriod } from '../src/goals.ts'
+import { continuesWhenReopened, editFromDate, formatDurationInput, goalHistory, goalProgress, parseDuration, type Goal, type GoalPeriod } from '../src/goals.ts'
 
 const entry = (start: string, minutes: number, topic_id: string | null = 'am') => {
   const started_at = new Date(start).getTime() / 1000
   return { started_at, ended_at: started_at + minutes * 60, topic_id }
 }
 const goal = (period: GoalPeriod, minutes: number, from_date: string, topic_id: string | null = 'am'): Goal =>
-  ({ id: 'g', versions: [{ period, minutes, from_date, topic_id }] })
+  ({ id: 'g', versions: [{ period, minutes, from_date, topic_id, name: '', closed_on: null }] })
 const summary = (item: Goal, entries: ReturnType<typeof entry>[], today: string) =>
   goalHistory(item, entries, today).map((result) => [result.start, result.end, result.seconds / 60, result.completed])
 
@@ -56,13 +56,13 @@ test('changing a goal keeps the results of past periods', () => {
   const entries = [entry('2026-12-15T09:00', 90), entry('2026-12-22T09:00', 90)]
   const weekly = goal('weekly', 60, '2026-12-14')
   assert.equal(editFromDate(weekly, 'weekly', '2026-12-23'), '2026-12-21')
-  const raised: Goal = { id: 'g', versions: [...weekly.versions, { period: 'weekly', minutes: 120, from_date: '2026-12-21', topic_id: 'am' }] }
+  const raised: Goal = { id: 'g', versions: [...weekly.versions, { period: 'weekly', minutes: 120, from_date: '2026-12-21', topic_id: 'am', name: '', closed_on: null }] }
   assert.deepEqual(summary(raised, entries, '2026-12-28'), [
     ['2026-12-21', '2026-12-27', 90, false],
     ['2026-12-14', '2026-12-20', 90, true],
   ])
   assert.equal(editFromDate(weekly, 'daily', '2026-12-23'), '2026-12-23')
-  const daily: Goal = { id: 'g', versions: [...weekly.versions, { period: 'daily', minutes: 30, from_date: '2026-12-23', topic_id: 'am' }] }
+  const daily: Goal = { id: 'g', versions: [...weekly.versions, { period: 'daily', minutes: 30, from_date: '2026-12-23', topic_id: 'am', name: '', closed_on: null }] }
   assert.deepEqual(goalHistory(daily, entries, '2026-12-24').map((r) => r.period), ['daily', 'weekly'])
 })
 
@@ -80,4 +80,22 @@ test('durations can be typed in any common format', () => {
   }
   for (const text of ['', 'abc', '-6', '6:300', '1:2:3', '6x30']) assert.equal(parseDuration(text), null, text)
   assert.equal(formatDurationInput(365), '6:05')
+})
+
+test('closed goals stop counting and are not recorded as missed', () => {
+  const close = (item: Goal, closed_on: string): Goal => ({ ...item, versions: item.versions.map((version) => ({ ...version, closed_on })) })
+  const entries = [entry('2026-12-15T09:00', 60), entry('2026-12-22T09:00', 60), entry('2026-12-24T09:00', 60)]
+  const weekly = close(goal('weekly', 60, '2026-12-14'), '2026-12-23')
+  assert.deepEqual(summary(weekly, entries, '2027-02-01'), [
+    ['2026-12-21', '2026-12-27', 60, true],
+    ['2026-12-14', '2026-12-20', 60, true],
+  ])
+  assert.equal(goalProgress(weekly, entries, '2027-02-01').seconds, 3600)
+  assert.deepEqual(summary(close(goal('weekly', 120, '2026-12-21'), '2026-12-23'), entries, '2027-02-01'), [])
+  assert.equal(goalProgress(close(goal('total', 600, '2026-12-01'), '2026-12-23'), entries, '2027-02-01').seconds, 7200)
+
+  assert.equal(continuesWhenReopened(weekly, '2026-12-27'), true)
+  assert.equal(continuesWhenReopened(weekly, '2026-12-28'), false)
+  const reopened: Goal = { id: 'g', versions: [...weekly.versions, { period: 'weekly', minutes: 60, from_date: '2027-01-20', topic_id: 'am', name: '', closed_on: null }] }
+  assert.deepEqual(summary(reopened, entries, '2027-02-01').map((result) => result[0]), ['2027-01-25', '2027-01-18', '2026-12-21', '2026-12-14'])
 })

@@ -679,17 +679,20 @@ function validateTimeGoal(body) {
   if (!Number.isInteger(body.minutes) || body.minutes < 1) fail(400, "Enter a goal above zero.");
   if (body.minutes > maximum) fail(400, "The goal is longer than its period.");
   if (!isCalendarDate(body.from_date)) fail(400, "Goal start date is invalid.");
+  const name = typeof body.name === "string" ? body.name.trim() : "";
+  if (characterCount(name) > 64 || /\p{Cc}/u.test(name)) fail(400, "Goal name must be 64 characters or fewer.");
   return {
     from_date: body.from_date,
     topic_id: body.topic_id ?? null,
     period: body.period,
     minutes: body.minutes,
+    name,
   };
 }
 
 async function goalVersions(db, userId, goalId) {
   const result = await db.prepare(
-    `SELECT from_date, topic_id, period, minutes FROM time_goals
+    `SELECT from_date, topic_id, period, minutes, name, closed_on FROM time_goals
      WHERE goal_id = ? AND user_id = ? ORDER BY from_date`,
   ).bind(goalId, userId).all();
   return result.results;
@@ -698,7 +701,7 @@ async function goalVersions(db, userId, goalId) {
 async function listTimeGoals(request, db) {
   const user = await requireUser(request, db);
   const result = await db.prepare(
-    `SELECT goal_id, from_date, topic_id, period, minutes FROM time_goals
+    `SELECT goal_id, from_date, topic_id, period, minutes, name, closed_on FROM time_goals
      WHERE user_id = ? ORDER BY goal_id, from_date`,
   ).bind(user.id).all();
   const goals = [];
@@ -720,13 +723,26 @@ async function saveTimeGoal(request, db, id = null) {
     db.prepare("DELETE FROM time_goals WHERE goal_id = ? AND user_id = ? AND from_date >= ?")
       .bind(goalId, user.id, goal.from_date),
     db.prepare(
-      "INSERT INTO time_goals (goal_id, from_date, user_id, topic_id, period, minutes) VALUES (?, ?, ?, ?, ?, ?)",
-    ).bind(goalId, goal.from_date, user.id, goal.topic_id, goal.period, goal.minutes),
+      "INSERT INTO time_goals (goal_id, from_date, user_id, topic_id, period, minutes, name) VALUES (?, ?, ?, ?, ?, ?, ?)",
+    ).bind(goalId, goal.from_date, user.id, goal.topic_id, goal.period, goal.minutes, goal.name),
   ]);
   return jsonResponse(
     { goal: { id: goalId, versions: await goalVersions(db, user.id, goalId) } },
     id ? 200 : 201,
   );
+}
+
+async function closeTimeGoal(request, db, id) {
+  const user = await requireUser(request, db);
+  const body = await readJson(request);
+  const closedOn = body.closed_on ?? null;
+  if (closedOn !== null && !isCalendarDate(closedOn)) fail(400, "Goal closing date is invalid.");
+  const result = await db.prepare(
+    `UPDATE time_goals SET closed_on = ? WHERE goal_id = ? AND user_id = ?
+     AND from_date = (SELECT MAX(from_date) FROM time_goals WHERE goal_id = ?)`,
+  ).bind(closedOn, id, user.id, id).run();
+  if (result.meta.changes === 0) fail(404, "Goal not found.");
+  return jsonResponse({ goal: { id, versions: await goalVersions(db, user.id, id) } });
 }
 
 async function deleteTimeGoal(request, db, id) {
@@ -1092,6 +1108,8 @@ async function routeApi(request, env) {
     } else if (parts.length === 3 && parts[1] === "time-goals") {
       if (method === "PUT") response = await saveTimeGoal(request, db, parts[2]);
       if (method === "DELETE") response = await deleteTimeGoal(request, db, parts[2]);
+    } else if (parts.length === 4 && parts[1] === "time-goals" && parts[3] === "closed") {
+      if (method === "PUT") response = await closeTimeGoal(request, db, parts[2]);
     } else if (parts.length === 2 && parts[1] === "time-entries") {
       if (method === "GET") response = await listTimeEntries(request, db);
       if (method === "POST") response = await saveTimeEntry(request, db);

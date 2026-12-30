@@ -3,6 +3,7 @@ import './App.css'
 import { formatRgb, hexToHsv, hsvToHex, parseColor, randomColor } from './colors.ts'
 import { localDateString, parseLocalDate, shiftDate } from './dates.ts'
 import {
+  continuesWhenReopened,
   currentVersion,
   editFromDate,
   formatDurationInput,
@@ -190,6 +191,7 @@ type GoalDraft = {
   topicId: string
   period: GoalPeriod
   duration: string
+  name: string
 }
 
 type TimeEntryDraft = {
@@ -875,13 +877,14 @@ function formatEntryTimes(entry: TimeEntry): string {
 }
 
 function makeGoalDraft(goal?: Goal): GoalDraft {
-  if (!goal) return { goal: null, topicId: '', period: 'total', duration: '' }
+  if (!goal) return { goal: null, topicId: '', period: 'total', duration: '', name: '' }
   const version = currentVersion(goal)
   return {
     goal,
     topicId: version.topic_id ?? '',
     period: version.period,
     duration: formatDurationInput(version.minutes),
+    name: version.name,
   }
 }
 
@@ -910,6 +913,7 @@ function GoalsView({
   const [today, setToday] = useState(() => localDateString(new Date()))
   // Topic: '' shows every goal, 'all' the goals that cover all topics, otherwise a topic id.
   const [topicFilter, setTopicFilter] = useState('')
+  const [nameFilter, setNameFilter] = useState('')
   const [periodFilter, setPeriodFilter] = useState('')
   const [statusFilter, setStatusFilter] = useState('')
   const [historyGoalId, setHistoryGoalId] = useState<string | null>(null)
@@ -928,14 +932,27 @@ function GoalsView({
   const topicName = (topicId: string | null) => topicId === null ? 'All topics' : topicNames.get(topicId) ?? ''
   const periodLabel = (period: GoalPeriod) => GOAL_PERIODS.find((item) => item.value === period)?.label ?? ''
 
+  // Unnamed goals go by their topic.
+  function goalTitle(goal: Goal): string {
+    const version = currentVersion(goal)
+    return version.name || topicName(version.topic_id)
+  }
+
+  function goalStatus(goal: Goal): 'active' | 'completed' | 'closed' {
+    if (currentVersion(goal).closed_on !== null) return 'closed'
+    return goalProgress(goal, entries, today).completed ? 'completed' : 'active'
+  }
+
   function matchesFilters(goal: Goal): boolean {
     const version = currentVersion(goal)
-    return (!topicFilter || (version.topic_id ?? 'all') === topicFilter)
+    return goalTitle(goal).toLowerCase().includes(nameFilter.trim().toLowerCase())
+      && (!topicFilter || (version.topic_id ?? 'all') === topicFilter)
       && (!periodFilter || version.period === periodFilter)
-      && (!statusFilter || goalProgress(goal, entries, today).completed === (statusFilter === 'completed'))
+      && (!statusFilter || goalStatus(goal) === statusFilter)
   }
 
   function clearFilters() {
+    setNameFilter('')
     setTopicFilter('')
     setPeriodFilter('')
     setStatusFilter('')
@@ -963,6 +980,7 @@ function GoalsView({
           topic_id: draft.topicId || null,
           period: draft.period,
           minutes,
+          name: draft.name,
           from_date: draft.goal ? editFromDate(draft.goal, draft.period, today) : today,
         },
       })
@@ -977,6 +995,21 @@ function GoalsView({
     }
   }
 
+  async function setGoalClosed(goal: Goal, closed: boolean) {
+    setError('')
+    try {
+      const { topic_id, period, minutes, name } = currentVersion(goal)
+      const path = `/${encodeURIComponent(goal.id)}`
+      const { goal: saved } = closed || continuesWhenReopened(goal, today)
+        ? await timeGoalsRequest(`${path}/closed`, { method: 'PUT', body: { closed_on: closed ? today : null } })
+        : await timeGoalsRequest(path, { method: 'PUT', body: { topic_id, period, minutes, name, from_date: today } })
+      if (!saved) throw new Error('The server did not return the goal.')
+      onGoalsChange((current) => current.map((item) => item.id === saved.id ? saved : item))
+    } catch (requestError) {
+      setError(requestError instanceof Error ? requestError.message : 'Could not update the goal.')
+    }
+  }
+
   async function removeGoal(goal: Goal) {
     setError('')
     try {
@@ -988,8 +1021,11 @@ function GoalsView({
   }
 
   const periodOrder = (goal: Goal) => GOAL_PERIODS.findIndex((item) => item.value === currentVersion(goal).period)
+  const activeFilters = [nameFilter.trim(), topicFilter, periodFilter, statusFilter].filter(Boolean).length
+  const isClosed = (goal: Goal) => currentVersion(goal).closed_on !== null
   const visibleGoals = goals.filter(matchesFilters).sort((a, b) =>
-    topicName(currentVersion(a).topic_id).localeCompare(topicName(currentVersion(b).topic_id))
+    Number(isClosed(a)) - Number(isClosed(b))
+      || goalTitle(a).localeCompare(goalTitle(b))
       || periodOrder(a) - periodOrder(b)
       || a.id.localeCompare(b.id),
   )
@@ -997,37 +1033,44 @@ function GoalsView({
   return (
     <>
       {error && <p className="global-error" role="alert">{error}</p>}
-      <div className="hours-filter goals-filters">
-        <label>
-          Topic
-          <select onChange={(event) => setTopicFilter(event.target.value)} value={topicFilter}>
-            <option value="">Any</option>
-            <option value="all">All topics</option>
-            {topics.map((topic) => (
-              <option key={topic.id} value={topic.id}>{topic.name}</option>
-            ))}
-          </select>
-        </label>
-        <label>
-          Period
-          <select onChange={(event) => setPeriodFilter(event.target.value)} value={periodFilter}>
-            <option value="">Any</option>
-            {GOAL_PERIODS.map((period) => (
-              <option key={period.value} value={period.value}>{period.label}</option>
-            ))}
-          </select>
-        </label>
-        <label>
-          Status
-          <select onChange={(event) => setStatusFilter(event.target.value)} value={statusFilter}>
-            <option value="">Any</option>
-            <option value="active">In progress</option>
-            <option value="completed">Completed</option>
-          </select>
-        </label>
-        {(topicFilter || periodFilter || statusFilter) && (
-          <button className="text-action" onClick={clearFilters} type="button">Clear</button>
-        )}
+      <div className="goals-filters">
+        <FilterMenu active={activeFilters}>
+          <label>
+            Name
+            <input onChange={(event) => setNameFilter(event.target.value)} type="search" value={nameFilter} />
+          </label>
+          <label>
+            Topic
+            <select onChange={(event) => setTopicFilter(event.target.value)} value={topicFilter}>
+              <option value="">Any</option>
+              <option value="all">All topics</option>
+              {topics.map((topic) => (
+                <option key={topic.id} value={topic.id}>{topic.name}</option>
+              ))}
+            </select>
+          </label>
+          <label>
+            Period
+            <select onChange={(event) => setPeriodFilter(event.target.value)} value={periodFilter}>
+              <option value="">Any</option>
+              {GOAL_PERIODS.map((period) => (
+                <option key={period.value} value={period.value}>{period.label}</option>
+              ))}
+            </select>
+          </label>
+          <label>
+            Status
+            <select onChange={(event) => setStatusFilter(event.target.value)} value={statusFilter}>
+              <option value="">Any</option>
+              <option value="active">In progress</option>
+              <option value="completed">Completed</option>
+              <option value="closed">Closed</option>
+            </select>
+          </label>
+          {activeFilters > 0 && (
+            <button className="text-action" onClick={clearFilters} type="button">Clear</button>
+          )}
+        </FilterMenu>
       </div>
       {goals.length === 0 ? (
         <div className="empty-shortcuts">
@@ -1042,31 +1085,43 @@ function GoalsView({
             const version = currentVersion(goal)
             const progress = goalProgress(goal, entries, today)
             const history = goalHistory(goal, entries, today)
-            const name = `${topicName(version.topic_id)}, ${periodLabel(version.period)}`
+            const title = goalTitle(goal)
+            const name = `${title}, ${periodLabel(version.period)}`
             const percent = Math.min(100, Math.floor((progress.seconds / progress.targetSeconds) * 100))
             const secondsLeft = progress.targetSeconds - progress.seconds
             const historyOpen = historyGoalId === goal.id
             return (
-              <li className="goal" key={goal.id}>
+              <li className={version.closed_on === null ? 'goal' : 'goal goal-closed'} key={goal.id}>
                 <div className="goal-heading">
                   <div className="hours-entry-title">
-                    <strong>{topicName(version.topic_id)}</strong>
+                    <strong>{title}</strong>
+                    {version.name && <span className="hours-entry-topic">{topicName(version.topic_id)}</span>}
                     <span className="hours-entry-topic">{periodLabel(version.period)}</span>
                   </div>
                   <button
-                    aria-label={`Edit ${name}`}
-                    className="calendar-item-button"
-                    onClick={() => onDraftChange(makeGoalDraft(goal))}
-                    title="Edit"
+                    aria-label={`${version.closed_on === null ? 'Close' : 'Reopen'} ${name}`}
+                    className="hours-end-button goal-close-button"
+                    onClick={() => void setGoalClosed(goal, version.closed_on === null)}
                     type="button"
                   >
-                    <Icon name="edit" size={15} />
+                    {version.closed_on === null ? 'Close' : 'Reopen'}
                   </button>
+                  {version.closed_on === null && (
+                    <button
+                      aria-label={`Edit ${name}`}
+                      className="calendar-item-button"
+                      onClick={() => onDraftChange(makeGoalDraft(goal))}
+                      title="Edit"
+                      type="button"
+                    >
+                      <Icon name="edit" size={15} />
+                    </button>
+                  )}
                   <button
                     aria-label={`Delete ${name}`}
                     className="calendar-item-button calendar-item-delete"
                     onClick={() => setDeletion({
-                      title: `Delete ${topicName(version.topic_id)} (${periodLabel(version.period)})?`,
+                      title: `Delete ${title} (${periodLabel(version.period)})?`,
                       detail: history.length > 0 ? 'Its history will be deleted. Your hours will be kept.' : 'Your hours will be kept.',
                       onDelete: () => void removeGoal(goal),
                     })}
@@ -1088,11 +1143,14 @@ function GoalsView({
                 </div>
                 <div className="goal-status">
                   <span>{formatDuration(progress.seconds)} / {formatDuration(progress.targetSeconds)}</span>
+                  {version.closed_on !== null && (
+                    <span>Closed {formatCalendarDate(version.closed_on, { day: 'numeric', month: 'short', year: 'numeric' })}</span>
+                  )}
                   {progress.completed ? (
                     <span className="goal-completed">
                       Completed{progress.completedOn && ` ${formatCalendarDate(progress.completedOn, { day: 'numeric', month: 'short', year: 'numeric' })}`}
                     </span>
-                  ) : (
+                  ) : version.closed_on === null && (
                     <span>
                       {formatDuration(Math.ceil(secondsLeft / 60) * 60)} left
                       {progress.daysLeft !== null && progress.daysLeft > 1
@@ -1183,6 +1241,15 @@ function GoalsView({
                   required
                   type="text"
                   value={draft.duration}
+                />
+              </label>
+              <label>
+                Name
+                <input
+                  autoComplete="off"
+                  maxLength={64}
+                  onChange={(event) => onDraftChange({ ...draft, name: event.target.value })}
+                  value={draft.name}
                 />
               </label>
               {draftError && <p className="auth-error" role="alert">{draftError}</p>}
